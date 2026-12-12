@@ -157,6 +157,44 @@ final class ThumbnailHeaderTests: XCTestCase {
         try await CameraLibrary.rememberedStillMatches(remembered, handles: camera.keys.sorted()) { camera[$0] }
     }
 
+    // Field log 2026-12-12 23:52: the X-M5 lists every JPEG at a placeholder 167936 bytes
+    // until a photo is opened full screen; that download leaves the camera listing real sizes.
+    // The size changing made every photo look like a different file, and the scan restarted
+    // over and over with nothing on screen.
+    private func sized(_ o: CameraObject, _ size: UInt32) -> CameraObject {
+        CameraObject(handle: o.handle, format: o.format, size: size, filename: o.filename, dateString: o.dateString)
+    }
+
+    func testReportedSizeIsNotPartOfAPhotosIdentity() {
+        let listed = CameraObject(handle: 809, format: 0x3801, size: 167936, filename: "DSCF0775.JPG", dateString: "20261212T013300")
+        let afterViewing = sized(listed, 2_808_866)
+        XCTAssertTrue(listed.isSameFile(as: afterViewing))
+        XCTAssertEqual(listed.stableKey, afterViewing.stableKey)
+
+        let renamed = CameraObject(handle: 809, format: 0x3801, size: 167936, filename: "DSCF0776.JPG", dateString: "20261212T013300")
+        let retimed = CameraObject(handle: 809, format: 0x3801, size: 167936, filename: "DSCF0775.JPG", dateString: "20261212T013301")
+        let moved = CameraObject(handle: 810, format: 0x3801, size: 167936, filename: "DSCF0775.JPG", dateString: "20261212T013300")
+        XCTAssertFalse(listed.isSameFile(as: renamed))
+        XCTAssertFalse(listed.isSameFile(as: retimed))
+        XCTAssertFalse(listed.isSameFile(as: moved))
+    }
+
+    @MainActor
+    func testSpotCheckIgnoresAChangedSize() async throws {
+        let before = card((1...40).map { String(format: "DSCF%04d.JPG", $0) })
+        let camera = before.mapValues { sized($0, $0.size &+ 1_000_000) }
+        let same = try await check(remembered: before, camera: camera)
+        XCTAssertTrue(same)
+    }
+
+    func testStoredKeysWithASizeAreCarriedOver() {
+        // Transfer history and ratings saved before the size left the key.
+        XCTAssertEqual(CameraObject.keyWithoutSize("X-M5|DSCF0775.JPG|167936|20261212T013300"), "X-M5|DSCF0775.JPG|20261212T013300")
+        XCTAssertEqual(CameraObject.keyWithoutSize("X-M5|DSCF0775.JPG|20261212T013300"), "X-M5|DSCF0775.JPG|20261212T013300")
+        let listed = CameraObject(handle: 809, format: 0x3801, size: 167936, filename: "DSCF0775.JPG", dateString: "20261212T013300")
+        XCTAssertEqual(CameraObject.keyWithoutSize("X-M5|DSCF0775.JPG|2808866|20261212T013300"), "X-M5|\(listed.stableKey)")
+    }
+
     @MainActor
     func testSpotCheckCatchesRenumbering() async throws {
         let files = (1...900).map { String(format: "DSCF%04d.JPG", $0) }

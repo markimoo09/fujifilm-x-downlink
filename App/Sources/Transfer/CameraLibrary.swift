@@ -415,7 +415,7 @@ final class CameraLibrary {
         for index in [0, n / 4, n / 2, 3 * n / 4, n] {
             let h = present[index]
             guard checked.insert(h).inserted else { continue }
-            if try await fetch(h) != remembered[h] { return false }
+            guard let now = try await fetch(h), let then = remembered[h], now.isSameFile(as: then) else { return false }
         }
         return true
     }
@@ -426,6 +426,8 @@ final class CameraLibrary {
         guard listingTrusted else { return } // already starting over
         Log.shared.info("Card changed under a remembered photo; reading it again")
         items.removeAll()
+        // Requests for the old list would each find their photo changed and start over again.
+        wanted.removeAll()
         trustedListing = nil
         forgetRemembered = true
         scheduleScan(forceRecount: true)
@@ -501,7 +503,7 @@ final class CameraLibrary {
         // transferred while the scan ran.
         let current = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let fresh = newest.map { n -> CameraItem in
-            guard let c = current[n.id], c.object == n.object else { return n }
+            guard let c = current[n.id], c.object.isSameFile(as: n.object) else { return n }
             var merged = n
             if c.ratingChecked && !n.ratingChecked {
                 merged.rating = c.rating
@@ -515,7 +517,7 @@ final class CameraLibrary {
     }
 
     private func setRating(_ rating: Int, for object: CameraObject) {
-        if let i = items.firstIndex(where: { $0.id == object.handle && $0.object == object }) {
+        if let i = items.firstIndex(where: { $0.id == object.handle && $0.object.isSameFile(as: object) }) {
             items[i].rating = rating
             items[i].ratingChecked = true
         }
@@ -728,11 +730,11 @@ final class CameraLibrary {
                 // Describe it with the read riding along: newer bodies need the info first
                 // anyway, and it proves the handle still names this file.
                 let length = HeaderPolicy.headerLength(obj)
-                guard let found = try await describe(obj.handle, read: { $0 == obj ? length : nil }) else {
+                guard let found = try await describe(obj.handle, read: { $0.isSameFile(as: obj) ? length : nil }) else {
                     thumbFailures[key, default: 0] += 1
                     return
                 }
-                guard found.object == obj else {
+                guard found.object.isSameFile(as: obj) else {
                     cardChanged()
                     throw CancellationError()
                 }
@@ -904,10 +906,12 @@ final class CameraLibrary {
 enum ThumbDisk {
     static let directory: URL = {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        // v2: letterbox bands trimmed. The first version's files kept them; drop those.
-        let old = caches.appendingPathComponent("thumbs", isDirectory: true)
-        DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: old) }
-        let dir = caches.appendingPathComponent("thumbs-v2", isDirectory: true)
+        // v2: letterbox bands trimmed. v3: keys without the size (see `stableKey`). Drop older ones.
+        for old in ["thumbs", "thumbs-v2"] {
+            let url = caches.appendingPathComponent(old, isDirectory: true)
+            DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: url) }
+        }
+        let dir = caches.appendingPathComponent("thumbs-v3", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()

@@ -36,7 +36,22 @@ struct CameraObject: Hashable, Sendable, Codable {
     var captureDate: Date? { PTPDate.parse(dateString) }
 
     /// Identity that survives reconnects (handles can be renumbered between sessions).
-    var stableKey: String { "\(filename)|\(size)|\(dateString)" }
+    /// Not the size: the X-M5 lists JPEGs at a placeholder size until a photo is downloaded,
+    /// then at their real size, so the same photo would get two keys.
+    var stableKey: String { "\(filename)|\(dateString)" }
+
+    /// The same file at the same handle, whatever size the camera reports for it right now.
+    func isSameFile(as other: CameraObject) -> Bool {
+        handle == other.handle && format == other.format && filename == other.filename && dateString == other.dateString
+    }
+
+    /// A stored "camera|name|size|date" key from before the size left `stableKey`, without it.
+    static func keyWithoutSize(_ key: String) -> String {
+        var parts = key.split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count >= 4, let size = parts.dropLast().last, !size.isEmpty, size.allSatisfy(\.isNumber) else { return key }
+        parts.remove(at: parts.count - 2)
+        return parts.joined(separator: "|")
+    }
 }
 
 /// A live connection to the camera.

@@ -23,6 +23,12 @@ final class TransferLedger: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         url = dir.appendingPathComponent("transfer-ledger.json")
         stored = (try? JSONDecoder().decode(Stored.self, from: Data(contentsOf: url))) ?? Stored()
+        // Keys saved while the size was part of a photo's identity.
+        let migrated = Set(stored.keys.map(CameraObject.keyWithoutSize))
+        if migrated != stored.keys {
+            stored.keys = migrated
+            save(stored)
+        }
     }
 
     private func key(camera: String, object: CameraObject) -> String { "\(camera)|\(object.stableKey)" }
@@ -74,7 +80,10 @@ final class RatingCache: @unchecked Sendable {
     private init() {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         url = dir.appendingPathComponent("ratings.json")
-        ratings = (try? JSONDecoder().decode([String: Int].self, from: Data(contentsOf: url))) ?? [:]
+        let saved = (try? JSONDecoder().decode([String: Int].self, from: Data(contentsOf: url))) ?? [:]
+        // Keys saved while the size was part of a photo's identity.
+        ratings = Dictionary(saved.map { (CameraObject.keyWithoutSize($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+        dirty = ratings.count != saved.count || ratings.keys.contains { saved[$0] == nil }
     }
 
     func rating(camera: String, object: CameraObject) -> Int? {
