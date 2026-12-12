@@ -583,6 +583,17 @@ extension BluetoothLink: CBPeripheralDelegate {
         }
     }
 
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        MainActor.assumeIsolated {
+            let id = characteristic.uuid.uuidString.prefix(8)
+            if let error {
+                Log.shared.info("Camera refused notifications on \(id): \(error.localizedDescription)")
+            } else {
+                Log.shared.verbose("Notifications on for \(id)")
+            }
+        }
+    }
+
     nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         MainActor.assumeIsolated {
             guard peripheral === self.peripheral, let w = writeWaiters.removeValue(forKey: characteristic.uuid) else { return }

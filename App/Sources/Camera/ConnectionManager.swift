@@ -195,56 +195,68 @@ final class ConnectionManager {
     }
 
     private func establish() async throws {
-        // 1. Make sure the camera's Wi-Fi is on and the iPhone is on it.
-        if !isSimulatorTarget {
-            if method == .bluetooth {
-                guard let saved = savedCamera else { phase = .needsPairing; throw CancellationError() }
-                if rewakeWiFi || !CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP) {
-                    phase = .wakingCamera
-                    let creds = try await bluetooth.wakeWiFi(for: saved)
-                    rewakeWiFi = false
-                    savedCamera = SavedCameraStore.load() ?? saved
-                    if !(await CameraWiFi.tryAutoJoin(ssid: creds.ssid, password: creds.password)) {
-                        phase = .joinWiFi(ssid: creds.ssid, password: creds.password)
-                    }
-                }
-            } else if !CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP) {
-                phase = .joinWiFi(ssid: "FUJIFILM-…", password: nil)
-            }
-            try await waitForCameraNetwork(timeout: 120)
-        }
+        guard !isSimulatorTarget else { return finish(try await openSession()) }
 
-        // 2. Talk to the camera.
-        phase = .connecting
+        switch method {
+        case .bluetooth:
+            guard let saved = savedCamera else { phase = .needsPairing; throw CancellationError() }
+            // Already on the camera's Wi-Fi? Only the camera answering proves it: plenty of
+            // home routers also hand out 192.168.0.x addresses.
+            if !rewakeWiFi, CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP),
+               let s = try? await openSession() {
+                return finish(s)
+            }
+            try Task.checkCancellation()
+            phase = .wakingCamera
+            let creds = try await bluetooth.wakeWiFi(for: saved)
+            rewakeWiFi = false
+            savedCamera = SavedCameraStore.load() ?? saved
+            let joined = await CameraWiFi.tryAutoJoin(ssid: creds.ssid, password: creds.password)
+            let waiting: Phase = joined ? .connecting : .joinWiFi(ssid: creds.ssid, password: creds.password)
+            finish(try await openWhenCameraAnswers(showing: waiting, timeout: 180))
+
+        case .cameraWiFiMenu:
+            finish(try await openWhenCameraAnswers(showing: .joinWiFi(ssid: "FUJIFILM-…", password: nil), timeout: 180))
+        }
+    }
+
+    private func openSession() async throws -> CameraSession {
         Log.shared.info("Connecting to the camera…")
         let mode: CameraSession.Mode = method == .bluetooth ? .xapp : .legacyWiFi
-        let s = try await CameraSession.open(ip: cameraIP, mode: mode, clientName: Self.clientName)
-        try Task.checkCancellation()
+        return try await CameraSession.open(ip: cameraIP, mode: mode, clientName: Self.clientName)
+    }
+
+    /// Keeps trying until the camera itself answers, showing `waiting` meanwhile (the
+    /// network to join, when the iPhone can't join it automatically).
+    private func openWhenCameraAnswers(showing waiting: Phase, timeout: TimeInterval) async throws -> CameraSession {
+        let start = Date()
+        var lastError: Error?
+        while Date().timeIntervalSince(start) < timeout {
+            try Task.checkCancellation()
+            if CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP) {
+                do {
+                    return try await openSession()
+                } catch let e as CameraError where !e.isCancelled {
+                    // Wrong network (a home router refuses) or the camera isn't ready yet.
+                    lastError = e
+                }
+            }
+            if phase != waiting { phase = waiting }
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        if case .joinWiFi(let ssid, _) = waiting {
+            throw BluetoothLink.BTError.timeout("waiting to join \(ssid)")
+        }
+        throw lastError ?? BluetoothLink.BTError.timeout("waiting for the camera's Wi-Fi")
+    }
+
+    private func finish(_ s: CameraSession) {
         session = s
         cameraName = s.cameraName.isEmpty ? (savedCamera?.name ?? "Camera") : s.cameraName
         connectionGeneration += 1
         phase = .connected
         Log.shared.info("Connected to \(cameraName)")
         startKeepAlive(s)
-    }
-
-    private func waitForCameraNetwork(timeout: TimeInterval) async throws {
-        let start = Date()
-        var wasOn = CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP)
-        while !wasOn {
-            try Task.checkCancellation()
-            if Date().timeIntervalSince(start) > timeout {
-                throw BluetoothLink.BTError.timeout("waiting for the iPhone to join the camera's Wi-Fi")
-            }
-            try await Task.sleep(nanoseconds: 500_000_000)
-            wasOn = CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP)
-            if wasOn {
-                // Just joined: give DHCP and the camera's server a moment. Connecting the
-                // instant the network appears is a classic cause of a first-try failure.
-                Log.shared.info("iPhone joined the camera's Wi-Fi")
-                try await Task.sleep(nanoseconds: 1_500_000_000)
-            }
-        }
     }
 
     private func startKeepAlive(_ s: CameraSession) {
