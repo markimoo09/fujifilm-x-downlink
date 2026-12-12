@@ -37,8 +37,14 @@ final class ThumbnailHeaderTests: XCTestCase {
 
     @MainActor
     func testGroupsByDayNewestFirst() {
+        // Local wall-clock times, written the way the camera lists them (it may report UTC).
+        let local = DateFormatter(), listed = DateFormatter()
+        for f in [local, listed] { f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd'T'HHmmss" }
+        local.timeZone = .current
+        listed.timeZone = PTPDate.reportsUTC ? TimeZone(identifier: "UTC")! : .current
         func item(_ handle: UInt32, _ date: String) -> CameraItem {
-            CameraItem(object: CameraObject(handle: handle, format: 0x3801, size: 1, filename: "DSCF\(handle).JPG", dateString: date))
+            let shown = date.isEmpty ? date : local.date(from: date).map(listed.string(from:)) ?? date
+            return CameraItem(object: CameraObject(handle: handle, format: 0x3801, size: 1, filename: "DSCF\(handle).JPG", dateString: shown))
         }
         let items = [item(5, "20261212T180000"), item(4, "20261212T090000"), item(3, "20261210T120000"), item(2, ""), item(1, "20261212T070000")]
         let groups = CameraLibrary.groupByDay(items)

@@ -77,6 +77,7 @@ final class CameraSession: @unchecked Sendable {
                     cont.resume(throwing: CameraError(code: rc, action: "Connect"))
                     return
                 }
+                PTPDate.reportsUTC = mode == .xapp
                 cont.resume(returning: CameraSession(raw: raw, queue: queue))
             }
         }
@@ -252,17 +253,37 @@ private final class DownloadSink {
 }
 
 enum PTPDate {
-    private static let formatter: DateFormatter = {
+    /// Which clock the camera's file dates are in. Over the X App-style connection the X-M5
+    /// reports them in UTC: DSCF0715's EXIF says 09:33:00 at +08:00, and the camera listed it
+    /// as 20261212T013300. Older bodies on their own Wi-Fi menu are taken to report local
+    /// wall-clock time. Set when a session opens; read from any thread.
+    static var reportsUTC: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return utc }
+        set { lock.lock(); utc = newValue; lock.unlock() }
+    }
+
+    private static let lock = NSLock()
+    private static var utc = true
+
+    private static func formatter(_ zone: TimeZone) -> DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = .current // cameras store local wall-clock time
+        f.timeZone = zone
         f.dateFormat = "yyyyMMdd'T'HHmmss"
         return f
-    }()
+    }
+    private static let utcFormatter = formatter(TimeZone(identifier: "UTC")!)
+    private static let localFormatter = formatter(.current)
 
     /// Parses "YYYYMMDDThhmmss" with optional ".s" / timezone suffix.
     static func parse(_ s: String) -> Date? {
+        parse(s, utc: reportsUTC)
+    }
+
+    static func parse(_ s: String, utc: Bool) -> Date? {
         guard s.count >= 15 else { return nil }
-        return formatter.date(from: String(s.prefix(15)))
+        let text = String(s.prefix(15))
+        // DateFormatter is thread-safe for reads, so the two shared ones can be used from anywhere.
+        return (utc ? utcFormatter : localFormatter).date(from: text)
     }
 }

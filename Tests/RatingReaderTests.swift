@@ -115,8 +115,16 @@ final class PhotoFilterTests: XCTestCase {
         XCTAssertEqual(FileKind(filename: "DSCF0001.MOV", format: 0), .video)
     }
 
-    func testPTPDate() {
-        let d = PTPDate.parse("20261212T153000.0")
+    func testPTPDateLocal() {
+        let d = PTPDate.parse("20261212T153000.0", utc: false)
         XCTAssertEqual(d, date("2026:12:12 15:30:00"))
+    }
+
+    /// The X-M5 lists DSCF0715 as 20261212T013300; its EXIF says 09:33:00 at +08:00.
+    func testPTPDateUTC() {
+        let d = PTPDate.parse("20261212T013300", utc: true)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        XCTAssertEqual(d, cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 9, minute: 33)))
     }
 }

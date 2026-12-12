@@ -175,7 +175,10 @@ enum PhotoSaver {
                 options.originalFilename = filename
                 let type: PHAssetResourceType = kind == .video ? .video : .photo
                 request.addResource(with: type, fileURL: url, options: options)
-                if let captureDate { request.creationDate = captureDate }
+                // Photos and RAW files carry their own capture time and time zone in EXIF, and
+                // Photos reads it exactly as it does for Fujifilm's app. Overriding it threw the
+                // zone away (a 9:33 AM +08:00 shot showed as 1:33 AM). Videos get the camera's date.
+                if kind == .video, let captureDate { request.creationDate = captureDate }
             }
         } catch {
             guard kind == .raw else { throw SaveError(message: "Photos couldn't save \(filename): \(error.localizedDescription)") }
