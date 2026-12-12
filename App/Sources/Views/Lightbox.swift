@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Full-screen look at the matching photos before you send them. Swipe between them;
-/// leave one out of the transfer from here as well as from the grid.
+/// select one for the transfer from here as well as from the grid.
 struct Lightbox: View {
     @Environment(CameraLibrary.self) private var library
     @Environment(\.dismiss) private var dismiss
@@ -112,7 +112,7 @@ private struct InfoBar: View {
     let item: CameraItem
 
     var body: some View {
-        let excluded = !library.isSelected(item)
+        let isSelected = library.isSelected(item)
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
@@ -126,34 +126,28 @@ private struct InfoBar: View {
                     .foregroundStyle(Theme.secondary)
             }
             Spacer(minLength: 8)
-            if item.alreadyTransferred {
-                Label("On iPhone", systemImage: "checkmark")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.secondary)
-            } else {
-                Button {
-                    library.toggleSelected(item)
-                } label: {
-                    Label(excluded ? "Select" : "Selected", systemImage: excluded ? "circle" : "checkmark.circle.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(excluded ? Theme.secondary : Color.black)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background {
-                            if excluded { Capsule().fill(Color.clear).glass(in: Capsule()) } else { Capsule().fill(Color.white) }
-                        }
-                        .contentTransition(.symbolEffect(.replace))
-                }
-                .buttonStyle(.plain)
-                .sensoryFeedback(.selection, trigger: excluded)
+            Button {
+                library.toggleSelected(item)
+            } label: {
+                Label(isSelected ? "Selected" : "Select", systemImage: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.black : Theme.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background {
+                        if isSelected { Capsule().fill(Color.white) } else { Capsule().fill(Color.clear).glass(in: Capsule()) }
+                    }
+                    .contentTransition(.symbolEffect(.replace))
             }
+            .buttonStyle(.plain)
+            .sensoryFeedback(.selection, trigger: isSelected)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .glass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
-        .animation(.snappy(duration: 0.2), value: excluded)
+        .animation(.snappy(duration: 0.2), value: isSelected)
     }
 
     private var details: String {
@@ -162,6 +156,7 @@ private struct InfoBar: View {
             parts.append(date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
         }
         parts.append(ByteCountFormatter.string(fromByteCount: Int64(item.object.size), countStyle: .file))
+        if item.alreadyTransferred { parts.append("on iPhone") }
         return parts.joined(separator: ", ")
     }
 }

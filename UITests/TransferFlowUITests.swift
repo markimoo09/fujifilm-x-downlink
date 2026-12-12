@@ -51,6 +51,14 @@ final class TransferFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["5 photos"].waitForExistence(timeout: 60), "rating filter result wrong")
         attachScreenshot(app, "filtered")
 
+        // Nothing is picked until you pick it.
+        XCTAssertTrue(app.buttons["Select photos to transfer"].exists, "photos were selected without asking")
+        let selectAll = app.buttons["Select all"]
+        XCTAssertTrue(selectAll.waitForExistence(timeout: 10))
+        selectAll.tap()
+        XCTAssertTrue(app.staticTexts["5 of 5 selected"].waitForExistence(timeout: 10), "select all didn't pick the five")
+        XCTAssertTrue(app.buttons["Deselect all"].exists)
+
         // Pull the rug: restart the camera. The app should notice and reconnect by itself.
         handshake("restart-camera")
         let transfer = app.buttons["Transfer 5 to Photos"]
@@ -69,8 +77,9 @@ final class TransferFlowUITests: XCTestCase {
         XCTAssertTrue(finished, "transfer didn't finish")
         attachScreenshot(app, "transferred")
 
-        // Doing it again must not create duplicates.
-        XCTAssertTrue(app.buttons["Nothing to transfer"].waitForExistence(timeout: 10), "already-transferred photos were offered again")
+        // What was sent is dropped from the selection, so doing it again can't create duplicates by accident.
+        XCTAssertTrue(app.buttons["Select photos to transfer"].waitForExistence(timeout: 10), "transferred photos stayed selected")
+        XCTAssertTrue(app.staticTexts["5 photos"].exists, "selection count didn't clear after the transfer")
     }
 
     /// The Photos permission prompt is shown by SpringBoard, outside the app.

@@ -69,27 +69,47 @@ private struct Header: View {
     @Environment(CameraLibrary.self) private var library
 
     var body: some View {
-        let n = library.matching.count
-        HStack(alignment: .firstTextBaseline) {
-            Text(headline(n))
-                .foregroundStyle(Theme.secondary)
-                .contentTransition(.numericText(value: Double(n)))
+        let matching = library.matching
+        let n = matching.count
+        let picked = library.toTransfer.count
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(headline(n, picked: picked))
+                .foregroundStyle(picked > 0 ? Theme.text : Theme.secondary)
+                .contentTransition(.numericText())
+                .animation(.snappy, value: picked)
                 .animation(.snappy, value: n)
-            Spacer()
+                .lineLimit(1)
             if let progress {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini).tint(Theme.secondary)
-                    Text(progress)
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini).tint(Theme.tertiary)
+                    Text(progress).lineLimit(1)
                 }
                 .foregroundStyle(Theme.tertiary)
                 .transition(.opacity)
             }
+            Spacer(minLength: 8)
+            if n > 0 {
+                let all = library.allSelected(matching)
+                Button { library.toggleAll(matching) } label: {
+                    Text(all ? "Deselect all" : "Select all")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .padding(.vertical, 8)
+                        .padding(.leading, 12)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.vertical, -8)
+                .sensoryFeedback(.selection, trigger: all)
+            }
         }
         .font(.system(size: 13))
+        .animation(.snappy(duration: 0.2), value: progress)
     }
 
-    private func headline(_ n: Int) -> String {
+    private func headline(_ n: Int, picked: Int) -> String {
         if n == 0 { return library.isScanning ? "Looking for photos" : "No photos match these filters" }
+        if picked > 0 { return "\(picked) of \(n) selected" }
         return n == 1 ? "1 photo" : "\(n) photos"
     }
 
@@ -271,8 +291,8 @@ private struct PhotoGrid: View {
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
     var body: some View {
-        let items = library.matching
-        if items.isEmpty {
+        let groups = library.matchingByDay
+        if groups.isEmpty {
             Text(library.items.isEmpty ? "Photos from the card appear here." : "Try a different rating, type or date.")
                 .font(.system(size: 15))
                 .foregroundStyle(Theme.tertiary)
@@ -281,14 +301,79 @@ private struct PhotoGrid: View {
         } else {
             let states = Dictionary(queue.entries.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
             LazyVGrid(columns: columns, spacing: 2) {
-                ForEach(items) { item in
-                    PhotoCell(item: item, state: states[item.id], selected: library.isSelected(item),
-                              toggle: { library.toggleSelected(item) })
-                        .matchedSource(id: item.id, in: zoom)
-                        .onTapGesture { open(item) }
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.items) { item in
+                            PhotoCell(item: item, state: states[item.id], selected: library.isSelected(item),
+                                      toggle: { library.toggleSelected(item) })
+                                .matchedSource(id: item.id, in: zoom)
+                                .onTapGesture { open(item) }
+                        }
+                    } header: {
+                        DayHeader(group: group)
+                    }
                 }
             }
         }
+    }
+}
+
+/// "Saturday 12 December" with a circle that picks the whole day.
+private struct DayHeader: View {
+    @Environment(CameraLibrary.self) private var library
+    let group: DayGroup
+
+    var body: some View {
+        let all = library.allSelected(group.items)
+        let title = Self.title(for: group.day)
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Button { library.toggleAll(group.items) } label: {
+                SelectionCircle(selected: all, ring: Theme.secondary)
+                    .padding(8)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(-8)
+            .sensoryFeedback(.selection, trigger: all)
+            .accessibilityLabel(all ? "Deselect all from \(title)" : "Select all from \(title)")
+        }
+        .padding(.leading, 20)
+        .padding(.trailing, 14)
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+        .animation(.snappy(duration: 0.2), value: all)
+    }
+
+    static func title(for day: Date?, now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard let day else { return "No date" }
+        if calendar.isDate(day, inSameDayAs: now) { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(day, inSameDayAs: yesterday) { return "Yesterday" }
+        var style = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide)
+        if calendar.component(.year, from: day) != calendar.component(.year, from: now) { style = style.year() }
+        return day.formatted(style)
+    }
+}
+
+/// White disc with a black tick when picked, an empty ring when not.
+struct SelectionCircle: View {
+    let selected: Bool
+    var ring: Color = .white
+
+    var body: some View {
+        ZStack {
+            Circle().fill(selected ? Color.white : Color.black.opacity(0.25))
+            Circle().strokeBorder(selected ? Color.white : ring, lineWidth: 1.5)
+            if selected {
+                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.black)
+            }
+        }
+        .frame(width: 22, height: 22)
     }
 }
 
@@ -314,37 +399,51 @@ struct PhotoCell: View {
             }
             .clipped()
             .overlay(alignment: .bottom) {
-                LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 34)
+                LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 36)
                     .allowsHitTesting(false)
             }
             .overlay(alignment: .bottomLeading) { meta.padding(7) }
+            .overlay(alignment: .bottomTrailing) { iPhoneBadge.padding(7) }
             .overlay(alignment: .bottom) { progressBar }
-            .opacity(dimmed ? 0.38 : 1)
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityText)
             .accessibilityAddTraits(.isButton)
             .overlay(alignment: .topTrailing) { mark.padding(6) }
             .animation(.easeOut(duration: 0.25), value: slot.image != nil)
+            .animation(.easeOut(duration: 0.2), value: item.rating)
             .animation(.snappy(duration: 0.2), value: selected)
             .onAppear { library.wantThumbnail(for: item) }
             .onDisappear { library.dropThumbnail(for: item) }
     }
 
+    /// Already transferred and not part of the current run.
     private var onIPhone: Bool { item.alreadyTransferred && state == nil }
-    private var dimmed: Bool { false }
 
     private var meta: some View {
         HStack(spacing: 5) {
-            if let r = item.rating, r > 0 { Stars(rating: r, size: 7.5) }
+            if let r = item.rating, r > 0 {
+                Stars(rating: r, size: 8.5).transition(.opacity)
+            }
             if item.object.kind != .jpeg {
                 Text(kindTag)
                     .font(.system(size: 9, weight: .bold).width(.expanded))
                     .foregroundStyle(.white.opacity(0.9))
             }
         }
-        .shadow(color: .black.opacity(0.5), radius: 2)
+        .shadow(color: .black.opacity(0.7), radius: 1.5, y: 0.5)
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder private var iPhoneBadge: some View {
+        if onIPhone {
+            Image(systemName: "iphone")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .shadow(color: .black.opacity(0.7), radius: 1.5, y: 0.5)
+                .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder private var mark: some View {
@@ -361,23 +460,16 @@ struct PhotoCell: View {
         case .waiting:
             EmptyView()
         case nil:
-                Button(action: toggle) {
-                    ZStack {
-                        Circle().fill(selected ? Color.white : Color.black.opacity(0.25))
-                        Circle().strokeBorder(Color.white, lineWidth: 1.5)
-                        if selected {
-                            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.black)
-                        }
-                    }
-                    .frame(width: 22, height: 22)
+            Button(action: toggle) {
+                SelectionCircle(selected: selected)
                     .shadow(color: .black.opacity(0.3), radius: 2)
                     .padding(8)
                     .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(-8)
-                .sensoryFeedback(.selection, trigger: selected)
-                .accessibilityLabel(selected ? "Deselect" : "Select")
+            }
+            .buttonStyle(.plain)
+            .padding(-8)
+            .sensoryFeedback(.selection, trigger: selected)
+            .accessibilityLabel(selected ? "Deselect" : "Select")
         }
     }
 
@@ -457,6 +549,10 @@ struct TransferDock: View {
         }
         .animation(.smooth(duration: 0.35), value: queue.isRunning)
         .animation(.smooth(duration: 0.35), value: queue.lastSummary)
+        .onChange(of: queue.isRunning) { _, running in
+            // What made it to Photos leaves the selection; failures stay picked for another go.
+            if !running { library.deselect(queue.entries.filter { $0.state == .done }.map(\.item)) }
+        }
         .sensoryFeedback(.success, trigger: queue.lastSummary) { _, new in new != nil }
     }
 

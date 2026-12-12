@@ -48,9 +48,15 @@ final class ScreenshotTour: XCTestCase {
         sleep(6)
         shot(app, "2-connected")
 
-        // 3. Leave one photo out.
-        let leaveOut = app.buttons["Leave out of transfer"].firstMatch
-        if leaveOut.waitForExistence(timeout: 5) { leaveOut.tap() }
+        // 3. Pick one photo, then a whole day.
+        let select = app.buttons["Select"].firstMatch
+        if select.waitForExistence(timeout: 5) { select.tap() }
+        sleep(1)
+        shot(app, "2b-one-selected")
+        let day = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Select all from'")).firstMatch
+        if day.waitForExistence(timeout: 5) { day.tap() }
+        sleep(1)
+        shot(app, "2c-day-selected")
         app.swipeUp()
         sleep(1)
         shot(app, "3-scrolled")
