@@ -24,6 +24,7 @@ targets:
       - path: App/Resources/Cameras
         buildPhase: resources
         optional: true
+      - path: App/Resources/Assets.xcassets
       - path: Vendor/libfuji
         compilerFlags: "-w"
         excludes: ["LICENSE"]
@@ -37,7 +38,7 @@ targets:
         HEADER_SEARCH_PATHS: ["$(SRCROOT)/Vendor/libpict", "$(SRCROOT)/Vendor/libfuji", "$(SRCROOT)/App/Bridge"]
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_USER_SCRIPT_SANDBOXING: YES
   DarkslideTests:
     type: bundle.unit-test

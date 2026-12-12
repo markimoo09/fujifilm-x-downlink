@@ -146,7 +146,7 @@ private struct LibraryTopBar: View {
                 } message: {
                     Text(transferRunning
                          ? "The transfer will stop. Photos already saved stay in Photos."
-                         : "Darkslide won't reconnect until you tap Connect.")
+                         : "Downlink won't reconnect until you tap Connect.")
                 }
                 Spacer()
                 if link == .offline {

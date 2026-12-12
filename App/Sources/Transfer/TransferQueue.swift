@@ -76,7 +76,7 @@ final class TransferQueue {
             statusText = ""
         }
         guard await PhotoSaver.requestAccess() else {
-            lastSummary = "Darkslide needs permission to add photos. Turn it on in Settings → Darkslide → Photos."
+            lastSummary = "Downlink needs permission to add photos. Turn it on in Settings → Downlink → Photos."
             entries.removeAll()
             return
         }
@@ -166,7 +166,7 @@ enum PhotoSaver {
         var errorDescription: String? { message }
     }
 
-    /// Saves to the Photos library. RAW files that Photos won't take go to Files → Darkslide → RAW.
+    /// Saves to the Photos library. RAW files that Photos won't take go to Files → Downlink → RAW.
     static func save(fileAt url: URL, filename: String, kind: FileKind, captureDate: Date?) async throws {
         do {
             try await PHPhotoLibrary.shared().performChanges {
@@ -187,7 +187,7 @@ enum PhotoSaver {
             let dest = dir.appendingPathComponent(filename)
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.copyItem(at: url, to: dest)
-            Log.shared.info("Photos didn't accept \(filename); saved it to Files → Darkslide → RAW instead")
+            Log.shared.info("Photos didn't accept \(filename); saved it to Files → Downlink → RAW instead")
         }
     }
 }

@@ -41,7 +41,7 @@ struct SettingsView: View {
                     Text("Connection")
                 } footer: {
                     Text(connection.method == .bluetooth
-                         ? "For the X-M5 and other recent cameras. Pair once; after that Darkslide wakes the camera's Wi-Fi over Bluetooth."
+                         ? "For the X-M5 and other recent cameras. Pair once; after that Downlink wakes the camera's Wi-Fi over Bluetooth."
                          : "On the camera, open Playback menu → Wireless communication, then join its Wi-Fi network on the iPhone.")
                 }
 
@@ -62,14 +62,14 @@ struct SettingsView: View {
                 } header: {
                     Text("Transfers")
                 } footer: {
-                    Text("Off lets the camera shrink JPEGs for phones (faster, smaller). RAW files that Photos can't open are saved to Files → Darkslide → RAW.")
+                    Text("Off lets the camera shrink JPEGs for phones (faster, smaller). RAW files that Photos can't open are saved to Files → Downlink → RAW.")
                 }
 
                 Section {
                     LabeledContent("Remembered transfers", value: "\(TransferLedger.shared.count)")
                     Button("Forget transfer history", role: .destructive) { confirmReset = true }
                 } footer: {
-                    Text("Darkslide remembers what it already saved so it never adds duplicates. Forgetting the history doesn't touch your photos.")
+                    Text("Downlink remembers what it already saved so it never adds duplicates. Forgetting the history doesn't touch your photos.")
                 }
 
                 Section("Troubleshooting") {

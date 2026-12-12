@@ -123,6 +123,7 @@ final class ConnectionManager {
         #endif
     }
 
+    /// Kept as "Darkslide" after the rename to Downlink, so paired cameras still know this phone.
     static var clientName: String { "Darkslide" }
 
     private var isSimulatorTarget: Bool { cameraIP != Self.defaultCameraIP }

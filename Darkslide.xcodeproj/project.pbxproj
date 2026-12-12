@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		033D6C2F789925D48FE07814 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A71CEDE785B33538FDCA563B /* Assets.xcassets */; };
 		04581A07376BD4EE13E7DC16 /* Lightbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 626E2E8667CDDAFFED407EC0 /* Lightbox.swift */; };
 		05729A0E76CF76DD74017BF2 /* CameraLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1305EE071378E36AD3487EC /* CameraLibrary.swift */; };
 		0E9C96187721F76586A8065A /* RatingReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71016EE1DC8BB1F17F019DBE /* RatingReaderTests.swift */; };
@@ -158,6 +159,7 @@
 		9F3D8BADB55005DA9205EE85 /* packet.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = packet.c; sourceTree = "<group>"; };
 		A2C42F8F7F35FC2898932EA9 /* BluetoothProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothProtocolTests.swift; sourceTree = "<group>"; };
 		A6F942954CCA7413D2095CAA /* discovery.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = discovery.c; sourceTree = "<group>"; };
+		A71CEDE785B33538FDCA563B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A8769A007CDC88DB12FCE99C /* CameraHero.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraHero.swift; sourceTree = "<group>"; };
 		AAF21DA5E3261F0470453946 /* liveview.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = liveview.c; sourceTree = "<group>"; };
 		ABB9EEF0E5909CA73A141D49 /* catalogue.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = catalogue.json; sourceTree = "<group>"; };
@@ -302,6 +304,7 @@
 		4D1257E8A7CE076B72C53820 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
+				A71CEDE785B33538FDCA563B /* Assets.xcassets */,
 				45EEB55347E3CFFB6AE8AB1F /* Cameras */,
 			);
 			path = Resources;
@@ -527,6 +530,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				033D6C2F789925D48FE07814 /* Assets.xcassets in Resources */,
 				641808E43433DCF48FD502E5 /* CREDITS.md in Resources */,
 				457B388623915AFF24F6CFC8 /* catalogue.json in Resources */,
 				5481E3901EF322E60997B543 /* gfx100-ii.png in Resources */,
@@ -807,7 +811,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 8848A4E8AD724DF594035A9C /* Signing.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -831,7 +835,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 8848A4E8AD724DF594035A9C /* Signing.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;

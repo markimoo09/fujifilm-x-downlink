@@ -49,8 +49,8 @@ enum WiFiProfile {
             <key>PayloadVersion</key><integer>1</integer>
             <key>PayloadIdentifier</key><string>\(id)</string>
             <key>PayloadUUID</key><string>0C5D8E7B-3A2F-4E61-8B9C-7D4A1E2F3B60</string>
-            <key>PayloadDisplayName</key><string>\(esc(cameraName)) Wi-Fi (Darkslide)</string>
-            <key>PayloadDescription</key><string>Lets this iPhone join your camera's Wi-Fi so Darkslide can transfer photos.</string>
+            <key>PayloadDisplayName</key><string>\(esc(cameraName)) Wi-Fi (Downlink)</string>
+            <key>PayloadDescription</key><string>Lets this iPhone join your camera's Wi-Fi so Downlink can transfer photos.</string>
             <key>PayloadRemovalDisallowed</key><false/>
         </dict>
         </plist>

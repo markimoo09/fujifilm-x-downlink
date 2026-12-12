@@ -61,7 +61,7 @@ final class BluetoothLink: NSObject {
         var errorDescription: String? {
             switch self {
             case .off: return "Bluetooth is turned off on this iPhone."
-            case .unauthorized: return "Darkslide isn't allowed to use Bluetooth. Turn it on in Settings → Darkslide."
+            case .unauthorized: return "Downlink isn't allowed to use Bluetooth. Turn it on in Settings → Downlink."
             case .unsupported: return "This iPhone doesn't support Bluetooth LE."
             case .timeout(let what): return "Timed out \(what)."
             case .notFound: return "Couldn't find the camera over Bluetooth. Make sure it's on and its Bluetooth is on. If you paired it with another phone since, pair again here."
@@ -69,7 +69,7 @@ final class BluetoothLink: NSObject {
             case .missing(let what): return "The camera didn't offer \(what)."
             case .rejected(let why): return why
             case .forgotten: return "The camera no longer recognises this iPhone. In iPhone Settings → Bluetooth, forget the camera, then pair again here."
-            case .needsRepair: return "Darkslide now pairs the way Fujifilm's app does, so the camera needs pairing once more."
+            case .needsRepair: return "Downlink now pairs the way Fujifilm's app does, so the camera needs pairing once more."
             }
         }
 
@@ -162,6 +162,8 @@ final class BluetoothLink: NSObject {
     private var notifications: [CBUUID: [Data]] = [:]
     private var notificationWaiters: [CBUUID: Waiter<Data?>] = [:]
 
+    /// The name the camera registered us under. It stays "Darkslide" after the rename to Downlink:
+    /// changing it would make paired cameras treat the phone as a new device.
     var clientName = "Darkslide"
     /// Called when the camera's Bluetooth link drops.
     var onDisconnect: (() -> Void)?

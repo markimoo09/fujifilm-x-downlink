@@ -542,7 +542,7 @@ struct NextStepCard: View {
                         }
                     }
                     .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    Text("Your iPhone remembers it after this. Darkslide connects as soon as you come back.")
+                    Text("Your iPhone remembers it after this. Downlink connects as soon as you come back.")
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.tertiary)
                 }
