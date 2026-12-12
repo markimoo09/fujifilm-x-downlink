@@ -140,30 +140,68 @@ final class CameraSession: @unchecked Sendable {
     }
 
     func objectInfo(handle: UInt32) async throws -> CameraObject {
+        try await run("Read photo info") { raw in try Self.describe(raw, handle) }
+    }
+
+    /// A file's info and, if `read` asks for some, the first bytes of the file.
+    struct Described: Sendable {
+        let object: CameraObject
+        /// nil if nothing was asked for, or the read failed (a lost link throws instead).
+        let start: Data?
+        /// Time each half took on the camera, for the log.
+        let infoTime: TimeInterval
+        let readTime: TimeInterval
+    }
+
+    /// GetObjectInfo, then the first `read(object)` bytes of the same file, in one trip through
+    /// the queue. Newer bodies only answer a read for the file described last, so nothing may
+    /// run in between; done together it's one round trip less than a separate read, which has
+    /// to describe the file again.
+    func objectInfo(handle: UInt32, thenRead read: @escaping @Sendable (CameraObject) -> UInt32?) async throws -> Described {
         try await run("Read photo info") { raw in
-            var info = ds_object_info()
-            let rc = ds_get_object_info(raw, handle, &info)
-            if rc != 0 { throw CameraError(code: rc, action: "Read photo info") }
-            return CameraObject(
-                handle: info.handle,
-                format: info.format,
-                size: info.size,
-                filename: withUnsafeBytes(of: info.filename) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) },
-                dateString: withUnsafeBytes(of: info.date_created) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
-            )
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            let object = try Self.describe(raw, handle)
+            let t1 = DispatchTime.now().uptimeNanoseconds
+            let infoTime = Double(t1 - t0) / 1e9
+            guard let length = read(object), length > 0 else {
+                return Described(object: object, start: nil, infoTime: infoTime, readTime: 0)
+            }
+            var start: Data?
+            do {
+                start = try Self.read(raw, handle, offset: 0, length: length)
+            } catch let e as CameraError where !e.isConnectionLost && !e.isCancelled {
+                start = nil // the caller tries a plain read
+            }
+            let readTime = Double(DispatchTime.now().uptimeNanoseconds - t1) / 1e9
+            return Described(object: object, start: start, infoTime: infoTime, readTime: readTime)
         }
     }
 
     func readBytes(handle: UInt32, offset: UInt32, length: UInt32) async throws -> Data {
-        try await run("Read photo header") { raw in
-            var buffer = [UInt8](repeating: 0, count: Int(length))
-            var got: UInt32 = 0
-            let rc = buffer.withUnsafeMutableBufferPointer { ptr in
-                ds_read_partial(raw, handle, offset, length, ptr.baseAddress, length, &got)
-            }
-            if rc != 0 { throw CameraError(code: rc, action: "Read photo header") }
-            return Data(buffer.prefix(Int(got)))
+        try await run("Read photo header") { raw in try Self.read(raw, handle, offset: offset, length: length) }
+    }
+
+    private static func describe(_ raw: OpaquePointer, _ handle: UInt32) throws -> CameraObject {
+        var info = ds_object_info()
+        let rc = ds_get_object_info(raw, handle, &info)
+        if rc != 0 { throw CameraError(code: rc, action: "Read photo info") }
+        return CameraObject(
+            handle: info.handle,
+            format: info.format,
+            size: info.size,
+            filename: withUnsafeBytes(of: info.filename) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) },
+            dateString: withUnsafeBytes(of: info.date_created) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        )
+    }
+
+    private static func read(_ raw: OpaquePointer, _ handle: UInt32, offset: UInt32, length: UInt32) throws -> Data {
+        var buffer = [UInt8](repeating: 0, count: Int(length))
+        var got: UInt32 = 0
+        let rc = buffer.withUnsafeMutableBufferPointer { ptr in
+            ds_read_partial(raw, handle, offset, length, ptr.baseAddress, length, &got)
         }
+        if rc != 0 { throw CameraError(code: rc, action: "Read photo header") }
+        return Data(buffer.prefix(Int(got)))
     }
 
     func thumbnail(handle: UInt32) async throws -> Data? {

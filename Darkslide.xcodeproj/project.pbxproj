@@ -19,6 +19,7 @@
 		1F9CEA73D9C5371518AA058F /* BluetoothProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C42F8F7F35FC2898932EA9 /* BluetoothProtocolTests.swift */; };
 		1FF1474CB3F781FFCAD75CAD /* rated-xmp-5.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 5C185682B808EDEBEF19B789 /* rated-xmp-5.jpg */; };
 		221C1E903735984CDDF94D7E /* liveview.c in Sources */ = {isa = PBXBuildFile; fileRef = AAF21DA5E3261F0470453946 /* liveview.c */; settings = {COMPILER_FLAGS = "-w"; }; };
+		2CDA48345A7B78B5D5AF12EC /* ScanPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03A3C7E1AC62CDB83BBFFB10 /* ScanPipelineTests.swift */; };
 		302357976ACF3AD36D17FDE5 /* ThumbnailHeaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DCB7D4223F86868871921EE /* ThumbnailHeaderTests.swift */; };
 		304D8B250097507BBC97B6C3 /* WiFiProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47118E8693C25483A01D93D9 /* WiFiProfile.swift */; };
 		32C0EE0D7E1F044E4AD0FF14 /* x-h2.png in Resources */ = {isa = PBXBuildFile; fileRef = D3C3BA1DEB6B27FEC7C130FB /* x-h2.png */; };
@@ -97,6 +98,7 @@
 
 /* Begin PBXFileReference section */
 		027931732899C5AC4E50D25C /* data.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = data.c; sourceTree = "<group>"; };
+		03A3C7E1AC62CDB83BBFFB10 /* ScanPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanPipelineTests.swift; sourceTree = "<group>"; };
 		098DEEFA2CD041BF1420FCF9 /* x-s10.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "x-s10.png"; sourceTree = "<group>"; };
 		0BF9144B156C41CB61ACFD28 /* generic.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = generic.c; sourceTree = "<group>"; };
 		19EB49CF9AABA9E9E37A0685 /* libpict.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libpict.h; sourceTree = "<group>"; };
@@ -238,6 +240,7 @@
 			children = (
 				A2C42F8F7F35FC2898932EA9 /* BluetoothProtocolTests.swift */,
 				71016EE1DC8BB1F17F019DBE /* RatingReaderTests.swift */,
+				03A3C7E1AC62CDB83BBFFB10 /* ScanPipelineTests.swift */,
 				2DCB7D4223F86868871921EE /* ThumbnailHeaderTests.swift */,
 				5DBC4C8BBC73327FC176351A /* WiFiProfileTests.swift */,
 				463E65980146762716179C56 /* Fixtures */,
@@ -563,6 +566,7 @@
 			files = (
 				1F9CEA73D9C5371518AA058F /* BluetoothProtocolTests.swift in Sources */,
 				0E9C96187721F76586A8065A /* RatingReaderTests.swift in Sources */,
+				2CDA48345A7B78B5D5AF12EC /* ScanPipelineTests.swift in Sources */,
 				302357976ACF3AD36D17FDE5 /* ThumbnailHeaderTests.swift in Sources */,
 				B114BB9CD51D46E6A92E807E /* WiFiProfileTests.swift in Sources */,
 			);
