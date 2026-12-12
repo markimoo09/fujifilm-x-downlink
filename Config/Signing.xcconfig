@@ -4,5 +4,5 @@
 //   (Darkslide target → Signing & Capabilities → Team). Xcode fills this in.
 // PRODUCT_BUNDLE_IDENTIFIER: must be unique across all Apple accounts.
 //   The random suffix below makes that very likely; change it if Xcode says it's taken.
-DEVELOPMENT_TEAM =
+DEVELOPMENT_TEAM = 4622G4R23G
 PRODUCT_BUNDLE_IDENTIFIER = app.darkslide.6ffa9j
