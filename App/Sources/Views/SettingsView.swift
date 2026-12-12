@@ -64,9 +64,11 @@ struct SettingsView: View {
 
                 Section("About") {
                     Text("Built on libfuji (MIT) and libpict (Apache 2.0) by Daniel Cook, the libraries behind the Fudge app. Not affiliated with Fujifilm.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(Theme.inkSoft)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.paper)
             .navigationTitle("Settings")
             .confirmationDialog("Forget \(connection.savedCamera?.name ?? "camera")?", isPresented: $confirmForget, titleVisibility: .visible) {
                 Button("Forget", role: .destructive) { connection.forgetCamera() }
@@ -91,7 +93,7 @@ struct LogView: View {
         List(lines.suffix(800).reversed()) { line in
             VStack(alignment: .leading, spacing: 2) {
                 Text(line.date, format: .dateTime.hour().minute().second())
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(Theme.inkSoft)
                 Text(line.text)
                     .font(.caption.monospaced())
                     .foregroundStyle(line.level == .error ? .red : .primary)
