@@ -10,6 +10,9 @@ struct SavedCamera: Codable, Equatable {
     var ssid: String?
     var password: String?
     var securePairing: Bool
+    /// The number written during Fujifilm's secure registration at pairing. The camera
+    /// expects exactly this number on every later connection.
+    var identificationNumber: Data?
 }
 
 enum SavedCameraStore {
@@ -37,8 +40,10 @@ enum SavedCameraStore {
 
 /// Talks to the camera over Bluetooth LE: pairing, and asking it to start its Wi-Fi.
 ///
-/// This is a Swift port of libfuji's bluetooth.c (itself derived from furble), using
-/// the same GATT services and the same order of operations.
+/// The sequence follows Fujifilm's own app as documented by Fuji_Remote: secure
+/// registration on every connection, subscriptions in the app's order, the clock when the
+/// camera asks, and a Wi-Fi launch that waits for the camera to report its access point.
+/// Bodies with token pairing only fall back to libfuji's older sequence.
 ///
 /// Reliability rules (the official app gets these wrong, which is why people end up
 /// toggling Bluetooth on the phone and camera):
@@ -51,7 +56,7 @@ enum SavedCameraStore {
 @MainActor
 final class BluetoothLink: NSObject {
     enum BTError: LocalizedError {
-        case off, unauthorized, unsupported, timeout(String), notFound, disconnected, missing(String), rejected(String), forgotten
+        case off, unauthorized, unsupported, timeout(String), notFound, disconnected, missing(String), rejected(String), forgotten, needsRepair
 
         var errorDescription: String? {
             switch self {
@@ -64,13 +69,14 @@ final class BluetoothLink: NSObject {
             case .missing(let what): return "The camera didn't offer \(what)."
             case .rejected(let why): return why
             case .forgotten: return "The camera no longer recognises this iPhone. In iPhone Settings → Bluetooth, forget the camera, then pair again here."
+            case .needsRepair: return "Darkslide now pairs the way Fujifilm's app does, so the camera needs pairing once more."
             }
         }
 
         /// Retrying won't help; the person has to do something.
         var isPermanent: Bool {
             switch self {
-            case .forgotten, .unauthorized, .unsupported, .rejected: return true
+            case .forgotten, .needsRepair, .unauthorized, .unsupported, .rejected: return true
             default: return false
             }
         }
@@ -81,41 +87,54 @@ final class BluetoothLink: NSObject {
         var password: String?
     }
 
-    // GATT UUIDs (from libfuji/lib/bluetooth.c)
+    // GATT UUIDs. Names follow Fujifilm's app as documented by Fuji_Remote
+    // (github.com/daveroz/Fuji_Remote); older bodies are covered by libfuji's list.
     private enum UUIDs {
-        static let pairService = CBUUID(string: "91f1de68-dff6-466e-8b65-ff13b0f16fb8")
+        // Older "token" pairing (pre-2020 firmware). Recent bodies still offer it.
         static let pairToken = CBUUID(string: "aba356eb-9633-4e60-b73f-f52516dbd671")
+        // Secure registration, what Fujifilm's app uses on every recent body.
+        static let identificationNumber = CBUUID(string: "f557d96b-8284-4667-8793-b971c1deca2a")
         static let clientName = CBUUID(string: "85b9163e-62d1-49ff-a6f5-054b4630d4a1")
-        static let securePairService = CBUUID(string: "123d8f06-62a1-4935-9322-833c531ee225")
-        static let secureStatus = CBUUID(string: "f557d96b-8284-4667-8793-b971c1deca2a")
-        static let ssid = CBUUID(string: "bf6dc9cf-3606-4ec9-a4c8-d77576e93ea4")
+
+        static let cameraName = CBUUID(string: "bf6dc9cf-3606-4ec9-a4c8-d77576e93ea4") // also the Wi-Fi name
         static let password = CBUUID(string: "e809256a-915c-4967-92e8-53b7d4cad213")
-        static let wifiReady = CBUUID(string: "82a9f452-c5ce-4ef5-8203-3fc9a47f8171") // NOT9
-        static let ind1 = CBUUID(string: "a68e3f66-0fcc-4395-8d4c-aa980b5877fa")
-        static let timeRequest = CBUUID(string: "f9150137-5d40-4801-a8dc-f7fc5b01da50") // NOT1
-        static let timeWrite = CBUUID(string: "b9bfd37f-ccad-4d36-a1ee-018e792b3edf")
-        static let shutter = CBUUID(string: "7fcf49c6-4ff0-4777-a03d-1a79166af7a8")
-        static let wifiTrigger = CBUUID(string: "600655e6-3637-42f1-8fb2-44efc5c63b13")
+        static let apState = CBUUID(string: "a68e3f66-0fcc-4395-8d4c-aa980b5877fa")
+        static let dateSyncState = CBUUID(string: "f9150137-5d40-4801-a8dc-f7fc5b01da50")
+        static let utcAndTimeZone = CBUUID(string: "c52edbce-1fe2-4ecc-9483-907e6592be9e")
+        static let legacyTime = CBUUID(string: "b9bfd37f-ccad-4d36-a1ee-018e792b3edf")
+        static let functionLaunch = CBUUID(string: "600655e6-3637-42f1-8fb2-44efc5c63b13")
         static let deviceName = CBUUID(string: "2A00")
 
-        /// Characteristics libfuji subscribes to on secure (newer) bodies.
-        static let secureSubscriptions: [CBUUID] = [
-            "a68e3f66-0fcc-4395-8d4c-aa980b5877fa", "bd17ba04-b76b-4892-a545-b73ba1f74dae",
-            "f9150137-5d40-4801-a8dc-f7fc5b01da50", "ad06c7b7-f41a-46f4-a29a-712055319122",
-            "7170fd5a-56d9-4c19-b043-7a7047d8e1a0", "bf6dc9cf-3606-4ec9-a4c8-d77576e93ea4",
-            "75823784-fbb7-4b71-abae-cd9a34072e3c", "e6692c5c-b7cd-44f4-95fc-eda07ce32560",
-            "aab609c4-94dd-4d89-bc60-665d5090b828", "2a125640-706d-4dd1-b420-c0f4ab93c361",
-            "82a9f452-c5ce-4ef5-8203-3fc9a47f8171", "deef7187-3f43-4364-9e22-11a8c8a15951",
-            "c95d91ae-b247-4d6d-8661-7dd5d6a0f85b",
+        /// Subscribed right after registration, in the order Fujifilm's app uses. The camera
+        /// relies on all of them: without location sync state it never even asks for the time.
+        static let registrationSubscriptions: [CBUUID] = [
+            "a68e3f66-0fcc-4395-8d4c-aa980b5877fa", // AP state
+            "bd17ba04-b76b-4892-a545-b73ba1f74dae", // transfer state
+            "f9150137-5d40-4801-a8dc-f7fc5b01da50", // date sync state
+            "ad06c7b7-f41a-46f4-a29a-712055319122", // location sync state
+            "bf6dc9cf-3606-4ec9-a4c8-d77576e93ea4", // camera name
+            "75823784-fbb7-4b71-abae-cd9a34072e3c", // logging setting
         ].map { CBUUID(string: $0) }
 
-        /// And on legacy (older) bodies.
+        /// Optional ones Fujifilm's app adds; a refusal is ignored.
+        static let liveSubscriptions: [CBUUID] = [
+            "f90f7d3a-3b64-45c6-ab21-933900184837", // power switch
+            "7170fd5a-56d9-4c19-b043-7a7047d8e1a0", // connect while off
+            "aab609c4-94dd-4d89-bc60-665d5090b828", // location sync setting
+            "c95d91ae-b247-4d6d-8661-7dd5d6a0f85b", // location sync interval
+            "e6692c5c-b7cd-44f4-95fc-eda07ce32560", // vitals
+        ].map { CBUUID(string: $0) }
+
+        /// libfuji's list for bodies with token pairing only.
         static let legacySubscriptions: [CBUUID] = [
             "bf6dc9cf-3606-4ec9-a4c8-d77576e93ea4", "a68e3f66-0fcc-4395-8d4c-aa980b5877fa",
             "bd17ba04-b76b-4892-a545-b73ba1f74dae", "f9150137-5d40-4801-a8dc-f7fc5b01da50",
             "ad06c7b7-f41a-46f4-a29a-712055319122", "049ec406-ef75-4205-a390-08fe209c51f0",
         ].map { CBUUID(string: $0) }
     }
+
+    /// Wi-Fi launch codes: 3 opens the camera for browsing and importing, 4 for remote shooting.
+    private static let wifiForImport: UInt16 = 3
 
     private static let fujifilmCompanyID: [UInt8] = [0xD8, 0x04]
 
@@ -138,6 +157,10 @@ final class BluetoothLink: NSObject {
     private var servicesLeft = 0
     private var readWaiters: [CBUUID: Waiter<Data>] = [:]
     private var writeWaiters: [CBUUID: Waiter<Void>] = [:]
+    private var subscribeWaiters: [CBUUID: Waiter<Void>] = [:]
+    /// Notifications that arrived with nobody waiting, oldest first.
+    private var notifications: [CBUUID: [Data]] = [:]
+    private var notificationWaiters: [CBUUID: Waiter<Data?>] = [:]
 
     var clientName = "Darkslide"
     /// Called when the camera's Bluetooth link drops.
@@ -148,8 +171,10 @@ final class BluetoothLink: NSObject {
     /// Confirming on the iPhone and pressing OK on the camera takes people a while.
     private static let confirmTimeout: TimeInterval = 90
 
-    /// Connected, discovered and handshaken: safe to ask for Wi-Fi.
+    /// Connected, discovered and registered: safe to ask for Wi-Fi.
     private(set) var isReady = false
+    /// The camera's last report of its access point: true once it said it's up.
+    private var accessPointUp = false
 
     override init() {
         super.init()
@@ -179,22 +204,29 @@ final class BluetoothLink: NSObject {
             try await connect(found, timeout: 20)
             try await discoverEverything()
 
-            let secure = characteristics[UUIDs.pairToken] == nil
-            Log.shared.info(secure ? "Using secure pairing" : "Using token pairing")
-            onPairingStep?("Tap Pair on the iPhone, then press OK on the camera")
+            // Prefer the secure registration whenever the camera offers it. Recent bodies such
+            // as the X-M5 also keep the old token service, but with token pairing they never
+            // report anything and ignore requests to start Wi-Fi.
+            let secure = characteristics[UUIDs.identificationNumber] != nil
+            Log.shared.info(secure ? "Using secure registration" : "Using token pairing")
+            var idNumber: Data?
             if secure {
-                try await secureHandshake()
+                onPairingStep?("Check the codes match, tap Pair on the iPhone, then press OK on the camera")
+                idNumber = try await register(storedID: nil)
             } else {
                 guard let token else { throw BTError.rejected("The camera isn't in pairing mode. On the camera, start Pairing Registration and try again.") }
+                onPairingStep?("Tap Pair on the iPhone, then press OK on the camera")
                 try await legacyHandshake(token: token)
+                await subscribe(UUIDs.legacySubscriptions, required: [])
             }
+            onPairingStep?("Paired. Finishing up…")
 
             let creds = try await readWiFiCredentials()
             let name = (try? await readString(UUIDs.deviceName)) ?? found.name ?? "Fujifilm camera"
-            subscribeAll(secure: secure)
             isReady = true
 
-            let saved = SavedCamera(peripheralID: found.identifier, name: name, token: token, ssid: creds.ssid, password: creds.password, securePairing: secure)
+            let saved = SavedCamera(peripheralID: found.identifier, name: name, token: token, ssid: creds.ssid,
+                                    password: creds.password, securePairing: secure, identificationNumber: idNumber)
             SavedCameraStore.save(saved)
             Log.shared.info("Paired with \(name)")
             return saved
@@ -211,7 +243,22 @@ final class BluetoothLink: NSObject {
             try await waitUntilPoweredOn()
             if !isReady { try await openLink(to: saved) }
 
-            let creds = (try? await readWiFiCredentials()) ?? WiFiCredentials(ssid: saved.ssid ?? "", password: saved.password)
+            let ssid = (try? await readString(UUIDs.cameraName)) ?? saved.ssid ?? ""
+            guard !ssid.isEmpty else { throw BTError.rejected("The camera didn't give its Wi-Fi name. Try again.") }
+
+            if accessPointUp, let pw = saved.password {
+                // Already on; asking again would only restart it under someone joining.
+                return WiFiCredentials(ssid: ssid, password: pw)
+            }
+
+            Log.shared.info("Asking the camera to turn on Wi-Fi…")
+            notifications[UUIDs.apState] = nil
+            try await launchWiFi()
+            var password = saved.password
+            if characteristics[UUIDs.password] != nil, let pw = try? await readString(UUIDs.password) {
+                password = pw.isEmpty ? nil : pw
+            }
+            let creds = WiFiCredentials(ssid: ssid, password: password)
             if creds.ssid != saved.ssid || creds.password != saved.password {
                 var updated = saved
                 updated.ssid = creds.ssid
@@ -219,21 +266,31 @@ final class BluetoothLink: NSObject {
                 SavedCameraStore.save(updated)
             }
 
-            Log.shared.info("Asking the camera to turn on Wi-Fi…")
-            // X App releases the shutter first, probably in case it got stuck.
-            try? await write(UUIDs.shutter, Data([0x01, 0x00]))
-            try? await write(UUIDs.shutter, Data([0x00, 0x00]))
-            try await Task.sleep(nanoseconds: 1_000_000_000)
-            try await write(UUIDs.wifiTrigger, Data([0x04, 0x00]))
-
-            // The camera reports 01 on NOT9 once its access point is up.
-            var ready = false
-            for _ in 0..<10 {
-                if let v = try? await read(UUIDs.wifiReady, timeout: 3), v.first == 0x01 { ready = true; break }
-                try await Task.sleep(nanoseconds: 500_000_000)
-            }
-            if !ready {
-                Log.shared.info("Camera didn't confirm Wi-Fi yet; trying to connect anyway.")
+            // The camera answers on AP state a few seconds later: 1 = up, 0 = busy.
+            var busy = 0
+            while true {
+                let answer: Data?
+                do {
+                    answer = try await nextNotification(UUIDs.apState, timeout: 12)
+                } catch where peripheral == nil && creds.password != nil {
+                    // Some bodies close Bluetooth as their Wi-Fi comes up. The launch went
+                    // through, and we already have what we need to join.
+                    Log.shared.info("Camera closed Bluetooth after starting Wi-Fi")
+                    return creds
+                }
+                guard let answer else {
+                    Log.shared.info("Camera didn't report its Wi-Fi yet; trying to join anyway")
+                    break
+                }
+                let state = Self.u16(answer).map { $0 & 0x7FFF }
+                Log.shared.info("Camera Wi-Fi state: \(state.map(String.init) ?? "?")")
+                if state != 0 { break }
+                busy += 1
+                if busy >= 18 {
+                    throw BTError.rejected("The camera is busy. Leave its menus or playback, wait a few seconds and try again.")
+                }
+                try await Task.sleep(nanoseconds: busy < 3 ? 200_000_000 : 1_000_000_000)
+                try await launchWiFi()
             }
             return creds
         } catch {
@@ -250,6 +307,7 @@ final class BluetoothLink: NSObject {
         peripheral = nil
         characteristics.removeAll()
         isReady = false
+        accessPointUp = false
         failEverything(BTError.disconnected)
         if hard {
             Log.shared.info("Restarting Bluetooth")
@@ -287,16 +345,79 @@ final class BluetoothLink: NSObject {
             try await connect(found, timeout: 15)
         }
         try await discoverEverything()
-        if saved.securePairing {
-            try await secureHandshake()
+        if characteristics[UUIDs.identificationNumber] != nil {
+            // Paired the old way (an earlier Darkslide), or the number was lost: the camera
+            // won't accept a registration now, only right after pairing.
+            guard let stored = saved.identificationNumber else { throw BTError.needsRepair }
+            _ = try await register(storedID: stored)
         } else if let token = saved.token {
             try await legacyHandshake(token: token)
+            await subscribe(UUIDs.legacySubscriptions, required: [])
         }
-        subscribeAll(secure: saved.securePairing)
         isReady = true
     }
 
-    // MARK: Handshakes
+    // MARK: Registration
+
+    /// Fujifilm's registration, run on every connection: read the identification number,
+    /// write ours back, give our name, then subscribe in the camera's expected order.
+    ///
+    /// On the pairing connection ours is the camera's number with byte 3 set to 0x20. Later
+    /// it must be that same stored number: echoing what the camera offers then makes it drop
+    /// the link and ignore us for a minute or two. Returns the number written.
+    private func register(storedID: Data?) async throws -> Data {
+        let offered = try await readThroughPairing(UUIDs.identificationNumber)
+        guard offered.count == 4 else { throw BTError.rejected("Unexpected pairing reply from the camera.") }
+        var ours = offered
+        if let storedID, storedID.count == 4 {
+            ours = storedID
+        } else {
+            ours[ours.startIndex + 3] = 0x20
+        }
+        try await write(UUIDs.identificationNumber, ours, timeout: 15)
+        try await write(UUIDs.clientName, Self.clientNameBytes(clientName))
+        await subscribe(UUIDs.registrationSubscriptions + UUIDs.liveSubscriptions,
+                        required: Set(UUIDs.registrationSubscriptions))
+        Log.shared.info("Registered with the camera")
+        return ours
+    }
+
+    /// The first read of an encrypted value starts iOS's pairing prompt. While it's waiting
+    /// for the person, the camera may answer with an authentication error: keep asking.
+    private func readThroughPairing(_ uuid: CBUUID) async throws -> Data {
+        let deadline = Date().addingTimeInterval(Self.confirmTimeout)
+        while true {
+            do {
+                return try await read(uuid, timeout: Self.confirmTimeout)
+            } catch let e as BTError {
+                if case .timeout = e {
+                    throw BTError.rejected("Pairing wasn't confirmed in time. Start Pairing Registration on the camera again, tap Pair, and confirm on both within 30 seconds.")
+                }
+                throw e
+            } catch {
+                guard Self.isAuthError(error), Date() < deadline else { throw error }
+                Log.shared.verbose("Waiting for the pairing to be confirmed (\(error.localizedDescription))")
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    private static func isAuthError(_ error: Error) -> Bool {
+        if let att = error as? CBATTError {
+            return [.insufficientAuthentication, .insufficientEncryption, .insufficientAuthorization,
+                    .insufficientEncryptionKeySize].contains(att.code)
+        }
+        if let cb = error as? CBError { return cb.code == .encryptionTimedOut }
+        return false
+    }
+
+    /// Fujifilm's app writes the name as UTF-8 plus a NUL, at most 30 bytes in all.
+    nonisolated static func clientNameBytes(_ name: String) -> Data {
+        var utf8 = Array(name.utf8.prefix(29))
+        // Don't cut a character in half.
+        while !utf8.isEmpty, String(bytes: utf8, encoding: .utf8) == nil { utf8.removeLast() }
+        return Data(utf8 + [0])
+    }
 
     private func legacyHandshake(token: Data) async throws {
         do {
@@ -309,20 +430,11 @@ final class BluetoothLink: NSObject {
         } catch {
             throw BTError.rejected("The camera rejected this iPhone. Pair again from the camera's Pairing Registration menu.")
         }
-        try await write(UUIDs.clientName, Data(clientName.utf8))
-    }
-
-    private func secureHandshake() async throws {
-        // Reading this characteristic makes iOS show its Bluetooth pairing prompt the first time.
-        var status = try await read(UUIDs.secureStatus, timeout: Self.confirmTimeout)
-        guard status.count == 4 else { throw BTError.rejected("Unexpected pairing reply from the camera.") }
-        status[3] = 0x20
-        try await write(UUIDs.secureStatus, status, timeout: Self.confirmTimeout)
-        try await write(UUIDs.clientName, Data(clientName.utf8))
+        try await write(UUIDs.clientName, Self.clientNameBytes(clientName))
     }
 
     private func readWiFiCredentials() async throws -> WiFiCredentials {
-        let ssid = try await readString(UUIDs.ssid)
+        let ssid = try await readString(UUIDs.cameraName)
         var password: String?
         if characteristics[UUIDs.password] != nil {
             password = try? await readString(UUIDs.password)
@@ -330,21 +442,110 @@ final class BluetoothLink: NSObject {
         return WiFiCredentials(ssid: ssid, password: (password?.isEmpty ?? true) ? nil : password)
     }
 
-    private func subscribeAll(secure: Bool) {
-        let list = secure ? UUIDs.secureSubscriptions : UUIDs.legacySubscriptions
+    private func launchWiFi() async throws {
+        guard characteristics[UUIDs.functionLaunch] != nil else {
+            throw BTError.rejected("This camera can't start its Wi-Fi from Bluetooth. Start it from the camera's menu instead (Settings → Connection method).")
+        }
+        let code = Self.wifiForImport
+        try await write(UUIDs.functionLaunch, Data([UInt8(code & 0xFF), UInt8(code >> 8)]))
+    }
+
+    /// Subscribes one at a time, in order, waiting for the camera to accept each.
+    private func subscribe(_ list: [CBUUID], required: Set<CBUUID>) async {
         for uuid in list {
             guard let c = characteristics[uuid], let p = peripheral,
-                  c.properties.contains(.notify) || c.properties.contains(.indicate) else { continue }
+                  c.properties.contains(.notify) || c.properties.contains(.indicate) else {
+                if required.contains(uuid) { Log.shared.info("Camera has no \(uuid.uuidString.prefix(8)) to subscribe to") }
+                continue
+            }
+            if let old = subscribeWaiters.removeValue(forKey: uuid) { old.cont.resume(throwing: BTError.timeout("superseded subscribe")) }
             p.setNotifyValue(true, for: c)
+            let t = token()
+            scheduleTimeout(5) { [weak self] in
+                guard let self, let w = self.subscribeWaiters[uuid], w.token == t else { return }
+                self.subscribeWaiters[uuid] = nil
+                w.cont.resume(throwing: BTError.timeout("subscribing"))
+            }
+            do {
+                try await withCheckedThrowingContinuation { subscribeWaiters[uuid] = Waiter(token: t, cont: $0) }
+            } catch {
+                Log.shared.info("Subscribe to \(uuid.uuidString.prefix(8)) failed: \(error.localizedDescription)")
+                if peripheral == nil { return }
+            }
         }
     }
 
+    /// The camera asked for the time: send the phone's clock in UTC plus its time zone.
     private func sendTime() {
-        let now = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date())
-        let year = UInt16(now.year ?? 2026)
-        let bytes: [UInt8] = [UInt8(year & 0xFF), UInt8(year >> 8), UInt8(now.month ?? 1), UInt8(now.day ?? 1),
-                              UInt8(now.hour ?? 0), UInt8(now.minute ?? 0), UInt8(now.second ?? 0)]
-        Task { try? await write(UUIDs.timeWrite, Data(bytes)) }
+        if characteristics[UUIDs.utcAndTimeZone] != nil {
+            Log.shared.info("Setting the camera's clock")
+            let packet = Self.timePacket(now: Date(), zone: .current)
+            Task { try? await write(UUIDs.utcAndTimeZone, packet) }
+        } else if characteristics[UUIDs.legacyTime] != nil {
+            let now = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date())
+            let year = UInt16(now.year ?? 2026)
+            let bytes: [UInt8] = [UInt8(year & 0xFF), UInt8(year >> 8), UInt8(now.month ?? 1), UInt8(now.day ?? 1),
+                                  UInt8(now.hour ?? 0), UInt8(now.minute ?? 0), UInt8(now.second ?? 0)]
+            Task { try? await write(UUIDs.legacyTime, Data(bytes)) }
+        }
+    }
+
+    /// 12 bytes: UTC year (u16 LE), month, day, hour, minute, second, the standard offset in
+    /// hundredths of an hour (i32 LE), then 1 if daylight saving time is on.
+    nonisolated static func timePacket(now: Date, zone: TimeZone) -> Data {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let c = utc.dateComponents([.year, .month, .day, .hour, .minute, .second], from: now)
+        let dst = zone.isDaylightSavingTime(for: now)
+        let standard = zone.secondsFromGMT(for: now) - Int(zone.daylightSavingTimeOffset(for: now))
+        let hundredths = Int32((Double(standard) * 100 / 3600).rounded())
+        let year = UInt16(c.year ?? 2026)
+        var bytes: [UInt8] = [UInt8(year & 0xFF), UInt8(year >> 8),
+                              UInt8(c.month ?? 1), UInt8(c.day ?? 1), UInt8(c.hour ?? 0), UInt8(c.minute ?? 0), UInt8(c.second ?? 0)]
+        let o = UInt32(bitPattern: hundredths)
+        bytes += [UInt8(o & 0xFF), UInt8((o >> 8) & 0xFF), UInt8((o >> 16) & 0xFF), UInt8(o >> 24)]
+        bytes.append(dst ? 1 : 0)
+        return Data(bytes)
+    }
+
+    nonisolated static func u16(_ d: Data) -> UInt16? {
+        guard d.count >= 2 else { return d.first.map(UInt16.init) }
+        return UInt16(d[d.startIndex]) | UInt16(d[d.startIndex + 1]) << 8
+    }
+
+    /// The next notification on `uuid`: one already queued, or one within `timeout`.
+    /// Nil if none arrives in time.
+    private func nextNotification(_ uuid: CBUUID, timeout: TimeInterval) async throws -> Data? {
+        if var queued = notifications[uuid], !queued.isEmpty {
+            let first = queued.removeFirst()
+            notifications[uuid] = queued
+            return first
+        }
+        guard peripheral != nil else { throw BTError.disconnected }
+        if let old = notificationWaiters.removeValue(forKey: uuid) { old.cont.resume(returning: nil) }
+        let t = token()
+        scheduleTimeout(timeout) { [weak self] in
+            guard let self, let w = self.notificationWaiters[uuid], w.token == t else { return }
+            self.notificationWaiters[uuid] = nil
+            w.cont.resume(returning: nil)
+        }
+        return try await withCheckedThrowingContinuation { notificationWaiters[uuid] = Waiter(token: t, cont: $0) }
+    }
+
+    private func handleNotification(_ uuid: CBUUID, _ value: Data) {
+        let hex = value.map { String(format: "%02x", $0) }.joined()
+        if uuid == UUIDs.password {
+            Log.shared.verbose("Camera BT notify \(uuid.uuidString.prefix(8))")
+        } else {
+            Log.shared.verbose("Camera BT notify \(uuid.uuidString.prefix(8)): \(hex)")
+        }
+        if uuid == UUIDs.dateSyncState, Self.u16(value) == 1 { sendTime() }
+        if uuid == UUIDs.apState, let s = Self.u16(value) { accessPointUp = (s & 0x7FFF) == 1 }
+        if let w = notificationWaiters.removeValue(forKey: uuid) {
+            w.cont.resume(returning: value)
+        } else if uuid == UUIDs.apState {
+            notifications[uuid, default: []].append(value)
+        }
     }
 
     // MARK: Primitives
@@ -461,6 +662,11 @@ final class BluetoothLink: NSObject {
         reads.forEach { $0.cont.resume(throwing: error) }
         let writes = writeWaiters.values; writeWaiters.removeAll()
         writes.forEach { $0.cont.resume(throwing: error) }
+        let subs = subscribeWaiters.values; subscribeWaiters.removeAll()
+        subs.forEach { $0.cont.resume(throwing: error) }
+        let waits = notificationWaiters.values; notificationWaiters.removeAll()
+        waits.forEach { $0.cont.resume(throwing: error) }
+        notifications.removeAll()
     }
 
     /// Turns the one CoreBluetooth error that needs the person's help into a clear message.
@@ -533,6 +739,7 @@ extension BluetoothLink: CBCentralManagerDelegate {
             Log.shared.verbose("Bluetooth disconnected \(error.map { "(\($0.localizedDescription))" } ?? "")")
             let wasReady = isReady
             isReady = false
+            accessPointUp = false
             characteristics.removeAll()
             self.peripheral = nil
             failEverything(BluetoothLink.translate(error))
@@ -590,18 +797,22 @@ extension BluetoothLink: CBPeripheralDelegate {
                 return
             }
             // Unsolicited: a notification or indication.
-            if uuid == UUIDs.timeRequest { sendTime() }
-            Log.shared.verbose("Camera BT notify \(uuid.uuidString.prefix(8)): \(characteristic.value?.map { String(format: "%02x", $0) }.joined() ?? "")")
+            guard error == nil else { return }
+            handleNotification(uuid, characteristic.value ?? Data())
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         MainActor.assumeIsolated {
+            guard peripheral === self.peripheral else { return }
             let id = characteristic.uuid.uuidString.prefix(8)
+            let waiter = subscribeWaiters.removeValue(forKey: characteristic.uuid)
             if let error {
                 Log.shared.info("Camera refused notifications on \(id): \(error.localizedDescription)")
+                waiter?.cont.resume(throwing: BluetoothLink.translate(error))
             } else {
                 Log.shared.verbose("Notifications on for \(id)")
+                waiter?.cont.resume()
             }
         }
     }

@@ -16,6 +16,7 @@
 		1D624782BB467D440E053C8E /* TransferView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEAC0FDBE7012FE9B68C0035 /* TransferView.swift */; };
 		1EA704278A4ECF47FEC771E8 /* data.c in Sources */ = {isa = PBXBuildFile; fileRef = 027931732899C5AC4E50D25C /* data.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		1EE8A334E0B71E1FB6B71105 /* rated-exif-3.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 80D8727BCCE2773A1BD264E8 /* rated-exif-3.jpg */; };
+		1F9CEA73D9C5371518AA058F /* BluetoothProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C42F8F7F35FC2898932EA9 /* BluetoothProtocolTests.swift */; };
 		1FF1474CB3F781FFCAD75CAD /* rated-xmp-5.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 5C185682B808EDEBEF19B789 /* rated-xmp-5.jpg */; };
 		221C1E903735984CDDF94D7E /* liveview.c in Sources */ = {isa = PBXBuildFile; fileRef = AAF21DA5E3261F0470453946 /* liveview.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		304D8B250097507BBC97B6C3 /* WiFiProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47118E8693C25483A01D93D9 /* WiFiProfile.swift */; };
@@ -150,6 +151,7 @@
 		9AFC8AE8684810341950BFE1 /* x-t4.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "x-t4.png"; sourceTree = "<group>"; };
 		9EF52D831E0A802C03F48402 /* cl_ops.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = cl_ops.h; sourceTree = "<group>"; };
 		9F3D8BADB55005DA9205EE85 /* packet.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = packet.c; sourceTree = "<group>"; };
+		A2C42F8F7F35FC2898932EA9 /* BluetoothProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothProtocolTests.swift; sourceTree = "<group>"; };
 		A6F942954CCA7413D2095CAA /* discovery.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = discovery.c; sourceTree = "<group>"; };
 		A8769A007CDC88DB12FCE99C /* CameraHero.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraHero.swift; sourceTree = "<group>"; };
 		AAF21DA5E3261F0470453946 /* liveview.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = liveview.c; sourceTree = "<group>"; };
@@ -232,6 +234,7 @@
 		35611CCEC0C36AC0C8E0A2D3 /* Tests */ = {
 			isa = PBXGroup;
 			children = (
+				A2C42F8F7F35FC2898932EA9 /* BluetoothProtocolTests.swift */,
 				71016EE1DC8BB1F17F019DBE /* RatingReaderTests.swift */,
 				5DBC4C8BBC73327FC176351A /* WiFiProfileTests.swift */,
 				463E65980146762716179C56 /* Fixtures */,
@@ -555,6 +558,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1F9CEA73D9C5371518AA058F /* BluetoothProtocolTests.swift in Sources */,
 				0E9C96187721F76586A8065A /* RatingReaderTests.swift in Sources */,
 				B114BB9CD51D46E6A92E807E /* WiFiProfileTests.swift in Sources */,
 			);

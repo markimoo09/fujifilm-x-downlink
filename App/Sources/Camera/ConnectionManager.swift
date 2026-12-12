@@ -61,6 +61,8 @@ final class ConnectionManager {
     /// Set when the camera's Wi-Fi is up but it won't talk: ask it over Bluetooth to
     /// start Wi-Fi again instead of retrying a camera that has stopped listening.
     private var rewakeWiFi = false
+    /// Why the camera has to be paired again, shown on the pairing card.
+    private(set) var repairNote: String?
 
     static let defaultCameraIP = "192.168.0.1"
 
@@ -98,6 +100,7 @@ final class ConnectionManager {
         Task {
             do {
                 savedCamera = try await bluetooth.pair()
+                repairNote = nil
                 phase = .idle
                 connect()
             } catch {
@@ -172,6 +175,13 @@ final class ConnectionManager {
                 phase = .reconnecting(attempt: 1, reason: "Connection dropped")
                 Log.shared.info("Reconnecting…")
             } catch is CancellationError {
+                break
+            } catch BluetoothLink.BTError.needsRepair {
+                Log.shared.info("Camera was paired the old way; asking to pair again")
+                SavedCameraStore.forget()
+                savedCamera = nil
+                repairNote = BluetoothLink.BTError.needsRepair.localizedDescription
+                phase = .needsPairing
                 break
             } catch let e as BluetoothLink.BTError where e.isPermanent {
                 // Retrying can't fix these; say what to do.

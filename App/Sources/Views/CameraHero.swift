@@ -340,15 +340,21 @@ struct NextStepCard: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Pair with your camera")
                         .font(.system(size: 20, weight: .semibold))
+                    if let note = connection.repairNote {
+                        Text(note + " First open iPhone Settings → Bluetooth, tap ⓘ next to the camera and choose Forget This Device.")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     StepList(steps: [
                         "Turn the camera on.",
                         "Open Network/USB Setting, then Bluetooth/Smartphone Setting, then Pairing Registration.",
-                        "Tap Pair and accept the prompt on this iPhone.",
+                        "Tap Pair. When a code shows on both, tap Pair on this iPhone and press OK on the camera within 30 seconds.",
                     ])
                     if connection.phase == .pairing {
                         HStack(spacing: 10) {
                             ProgressView().tint(.white)
-                            Text("Searching nearby").font(.system(size: 15)).foregroundStyle(Theme.secondary)
+                            Text(connection.pairingStep ?? "Searching nearby").font(.system(size: 15)).foregroundStyle(Theme.secondary)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
