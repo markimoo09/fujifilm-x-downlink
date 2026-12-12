@@ -15,14 +15,6 @@ struct TransferView: View {
             VStack(spacing: 0) {
                 CameraHero(compact: showsLibrary)
                     .padding(.top, showsLibrary ? 0 : 30)
-                    .visualEffect { content, proxy in
-                        // The camera recedes as the photos scroll up over it.
-                        let t = min(max(-proxy.frame(in: .scrollView).minY / 320, 0), 1)
-                        return content
-                            .scaleEffect(1 - t * 0.12, anchor: .bottom)
-                            .opacity(1 - t)
-                            .blur(radius: t * 6)
-                    }
 
                 if showsLibrary {
                     LibrarySection(showingDateRange: $showingDateRange, zoom: zoom) { item in

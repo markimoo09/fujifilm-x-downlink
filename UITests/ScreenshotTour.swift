@@ -31,6 +31,15 @@ final class ScreenshotTour: XCTestCase {
         shot(app, "1-pair")
         app.terminate()
 
+        // 1b. Joining the camera's Wi-Fi (demo state, no camera needed).
+        app = launch(["-darkslide.demoJoinWiFi", "YES"])
+        sleep(2)
+        shot(app, "1b-join-wifi")
+        app.swipeUp()
+        sleep(1)
+        shot(app, "1c-join-wifi-scrolled")
+        app.terminate()
+
         // 2. Connected to the simulator, filtered to 3★ and 5★ (several ratings at once).
         app = launch(["-darkslide.cameraIP", "127.0.0.1", "-darkslide.method", "bluetooth"])
         XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 30))

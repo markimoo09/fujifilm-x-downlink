@@ -1,3 +1,4 @@
+import SafariServices
 import SwiftUI
 
 /// The camera, photographed and lit, with its name and connection state underneath.
@@ -38,7 +39,8 @@ struct CameraHero: View {
             if choosingModel {
                 CameraPicker(selection: $preferredModel)
             } else {
-                CameraPortrait(name: title, lit: connection.phase.isConnected, working: isWorking, width: 290)
+                // Smaller while the Wi-Fi steps are showing, so they fit on screen.
+                CameraPortrait(name: title, lit: connection.phase.isConnected, working: isWorking, width: isJoiningWiFi ? 200 : 290)
             }
             VStack(spacing: 10) {
                 Text(title)
@@ -59,7 +61,7 @@ struct CameraHero: View {
     /// Before the first pairing we don't know the model yet, so let the user pick it.
     private var choosingModel: Bool {
         connection.savedCamera == nil && connection.cameraName.isEmpty && !connection.phase.isConnected
-            && CameraCatalogue.all.contains { $0.image != nil }
+            && !isJoiningWiFi && CameraCatalogue.all.contains { $0.image != nil }
     }
 
     private var title: String {
@@ -70,6 +72,7 @@ struct CameraHero: View {
     }
 
     private var isWorking: Bool { connection.phase.isWorking }
+    private var isJoiningWiFi: Bool { if case .joinWiFi = connection.phase { return true } else { return false } }
 }
 
 extension ConnectionManager.Phase {
@@ -298,7 +301,37 @@ struct StatusDot: View {
 /// Shown only when you have to do something: pair, or join the camera's Wi-Fi.
 struct NextStepCard: View {
     @Environment(ConnectionManager.self) private var connection
-    @State private var copied = false
+    @State private var copied: String?
+    @State private var profileURL: IdentifiedURL?
+    @State private var profileServer: LocalFileServer?
+    @State private var profileOffered = false
+    @State private var profileError: String?
+
+    private func offerProfile(ssid: String, password: String?) {
+        let name = connection.savedCamera?.name ?? "Camera"
+        let body = WiFiProfile.mobileconfig(ssid: ssid, password: password, cameraName: name)
+        Task {
+            do {
+                profileServer?.stop()
+                let server = try LocalFileServer(body: body, contentType: "application/x-apple-aspen-config", path: "camera-wifi.mobileconfig")
+                let url = try await server.start()
+                profileServer = server
+                profileURL = IdentifiedURL(url: url)
+                profileOffered = true
+                profileError = nil
+            } catch {
+                profileError = "Couldn't prepare the Wi-Fi settings: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func copyButton(_ value: String) -> some View {
+        Button(copied == value ? "Copied" : "Copy") {
+            UIPasteboard.general.string = value
+            withAnimation { copied = value }
+        }
+        .buttonStyle(GlassPillStyle())
+    }
 
     var body: some View {
         switch connection.phase {
@@ -330,28 +363,52 @@ struct NextStepCard: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Join the camera's Wi-Fi")
                         .font(.system(size: 20, weight: .semibold))
-                    Text("Open Settings, then Wi-Fi, and choose this network. Your iPhone remembers it, so you only do this once.")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Button(profileOffered ? "Download Wi-Fi settings again" : "Set up automatically") {
+                        offerProfile(ssid: ssid, password: password)
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    if profileOffered {
+                        StepList(steps: [
+                            "Tap Allow to download the settings, then Close.",
+                            "Open the Settings app and tap Profile Downloaded at the top.",
+                            "Tap Install. Your iPhone joins the camera's Wi-Fi, then come back here.",
+                        ])
+                    }
+                    if let profileError {
+                        Text(profileError).font(.system(size: 13)).foregroundStyle(Theme.alert)
+                    }
+                    Text("Or join it yourself")
+                        .font(.system(size: 15, weight: .semibold))
+                        .padding(.top, 6)
+                    if password != nil {
+                        // With a password the camera hides its network, so it never shows
+                        // up in the Wi-Fi list (libfuji treats it the same way).
+                        Text("The network is hidden, so it won't appear in the Wi-Fi list.")
+                            .font(.system(size: 15))
+                            .foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        StepList(steps: [
+                            "Open Settings → Wi-Fi and tap Other… below the list.",
+                            "Enter the network name, set Security to WPA2/WPA3, and paste the password.",
+                        ])
+                    } else {
+                        StepList(steps: ["Open Settings → Wi-Fi and choose this network."])
+                    }
                     VStack(spacing: 0) {
-                        CredentialRow(label: "Network", value: ssid)
+                        CredentialRow(label: "Network", value: ssid) { copyButton(ssid) }
                         if let password {
                             Rectangle().fill(Theme.hairline).frame(height: 0.5).padding(.leading, 16)
-                            CredentialRow(label: "Password", value: password) {
-                                Button(copied ? "Copied" : "Copy") {
-                                    UIPasteboard.general.string = password
-                                    withAnimation { copied = true }
-                                }
-                                .buttonStyle(GlassPillStyle())
-                            }
+                            CredentialRow(label: "Password", value: password) { copyButton(password) }
                         }
                     }
                     .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    Text("Darkslide connects as soon as you come back.")
+                    Text("Your iPhone remembers it after this. Darkslide connects as soon as you come back.")
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.tertiary)
                 }
+            }
+            .sheet(item: $profileURL, onDismiss: { profileServer?.stop(); profileServer = nil }) { item in
+                SafariView(url: item.url).ignoresSafeArea()
             }
         default:
             EmptyView()
@@ -419,4 +476,16 @@ struct CredentialRow<Trailing: View>: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
+}
+
+struct IdentifiedURL: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+/// Safari inside the app, so the little profile server stays alive while it downloads.
+struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }

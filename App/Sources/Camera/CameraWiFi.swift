@@ -12,6 +12,7 @@ enum CameraWiFi {
         let config: NEHotspotConfiguration
         if let password, !password.isEmpty {
             config = NEHotspotConfiguration(ssid: ssid, passphrase: password, isWEP: false)
+            config.hidden = true // the camera hides its network when it has a password
         } else {
             config = NEHotspotConfiguration(ssid: ssid)
         }

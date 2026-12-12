@@ -73,6 +73,10 @@ final class ConnectionManager {
         bluetooth.clientName = Self.clientName
         bluetooth.onPairingStep = { [weak self] step in self?.pairingStep = step }
         refreshIdlePhase()
+        if defaults.bool(forKey: "darkslide.demoJoinWiFi") {
+            // Screenshot tour only: show the Wi-Fi step without a camera.
+            phase = .joinWiFi(ssid: "FUJIFILM-X-M5-4889", password: "SwBCKHMAQ7yqgIQa")
+        }
     }
 
     static var clientName: String { "Darkslide" }
@@ -331,6 +335,7 @@ final class ConnectionManager {
     }
 
     func appDidBecomeActive() {
+        if UserDefaults.standard.bool(forKey: "darkslide.demoJoinWiFi") { return }
         if session == nil, loop == nil, phase != .needsPairing, phase != .pairing {
             if case .failed = phase { return }
             connect()
