@@ -2,7 +2,7 @@ import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
-@testable import Darkslide
+@testable import Downlink
 
 final class ThumbnailHeaderTests: XCTestCase {
     /// A 600×400 JPEG written by ImageIO with orientation 6 (portrait) and an embedded thumbnail.

@@ -4,7 +4,7 @@ struct TransferView: View {
     @Environment(ConnectionManager.self) private var connection
     @Environment(CameraLibrary.self) private var library
     @Environment(TransferQueue.self) private var queue
-    @AppStorage("darkslide.preferredModel") private var preferredModel = "x-m5"
+    @AppStorage("downlink.preferredModel") private var preferredModel = "x-m5"
     @State private var showingDateRange = false
     @State private var lightbox: LightboxTarget?
     @State private var dismissedSummary: String?

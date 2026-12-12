@@ -92,7 +92,7 @@ struct PhotoFilter: Codable, Equatable, Sendable {
 
 /// Remembers the last filter between launches.
 enum FilterStore {
-    private static let key = "darkslide.filter.v1"
+    private static let key = "downlink.filter.v1"
 
     static func load() -> PhotoFilter {
         guard let data = UserDefaults.standard.data(forKey: key),

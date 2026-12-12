@@ -6,7 +6,7 @@
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CARD="$1"; UDID="$2"
-SIG="${TMPDIR:-/tmp}/darkslide-uitest-signals"
+SIG="${TMPDIR:-/tmp}/downlink-uitest-signals"
 rm -rf "$SIG"; mkdir -p "$SIG"
 "$ROOT/Tools/vcam.sh" "$CARD" xapp
 sleep 2
@@ -14,7 +14,7 @@ sleep 2
 # Host side of the test's handshakes.
 ( while true; do
     if [ -f "$SIG/restart-camera" ] && [ ! -f "$SIG/restart-camera.done" ]; then
-      echo "[host] restarting camera simulator"; docker restart darkslide-vcam >/dev/null; sleep 2
+      echo "[host] restarting camera simulator"; docker restart downlink-vcam >/dev/null; sleep 2
       touch "$SIG/restart-camera.done"
     fi
     sleep 0.3
@@ -26,7 +26,7 @@ BUNDLE=$(grep '^PRODUCT_BUNDLE_IDENTIFIER' "$ROOT/Config/Signing.xcconfig" | sed
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl privacy "$UDID" grant photos-add "$BUNDLE" 2>/dev/null || true
 
-TEST_RUNNER_DARKSLIDE_VCAM=1 TEST_RUNNER_DARKSLIDE_SIGNAL_DIR="$SIG" \
-xcodebuild -project "$ROOT/Darkslide.xcodeproj" -scheme Darkslide -destination "id=$UDID" ${DERIVED_DATA:+-derivedDataPath "$DERIVED_DATA"} \
-  -only-testing:DarkslideUITests test CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "Test Case|error|XCTAssert|\[host\]|TEST (SUCCEEDED|FAILED)"
+TEST_RUNNER_DOWNLINK_VCAM=1 TEST_RUNNER_DOWNLINK_SIGNAL_DIR="$SIG" \
+xcodebuild -project "$ROOT/Downlink.xcodeproj" -scheme Downlink -destination "id=$UDID" ${DERIVED_DATA:+-derivedDataPath "$DERIVED_DATA"} \
+  -only-testing:DownlinkUITests test CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "Test Case|error|XCTAssert|\[host\]|TEST (SUCCEEDED|FAILED)"
 echo "Screenshots: $SIG"

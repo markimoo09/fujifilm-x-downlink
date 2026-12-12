@@ -1,5 +1,5 @@
 import XCTest
-@testable import Darkslide
+@testable import Downlink
 
 final class RatingReaderTests: XCTestCase {
     private func fixture(_ name: String) throws -> Data {

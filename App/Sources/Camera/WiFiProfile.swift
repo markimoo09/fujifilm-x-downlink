@@ -16,7 +16,7 @@ enum WiFiProfile {
                 .replacingOccurrences(of: "'", with: "&apos;")
         }
         // Stable identifiers: installing again replaces the old profile instead of piling up.
-        let id = "app.darkslide.camera-wifi"
+        let id = "app.downlink.camera-wifi"
         let security: String
         if let password, !password.isEmpty {
             security = """
@@ -66,7 +66,7 @@ final class LocalFileServer: @unchecked Sendable {
     private let body: Data
     private let contentType: String
     private let path: String
-    private let queue = DispatchQueue(label: "darkslide.profile-server")
+    private let queue = DispatchQueue(label: "downlink.profile-server")
 
     init(body: Data, contentType: String, path: String) throws {
         let params = NWParameters.tcp

@@ -9,15 +9,15 @@ final class ScreenshotTour: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = true
         let env = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(env["DARKSLIDE_SCREENSHOTS"] != nil, "Set DARKSLIDE_SCREENSHOTS=<dir> to run the tour")
-        outDir = URL(fileURLWithPath: env["DARKSLIDE_SCREENSHOTS"]!)
-        if let dir = env["DARKSLIDE_SIGNAL_DIR"] { signalDir = URL(fileURLWithPath: dir) }
+        try XCTSkipUnless(env["DOWNLINK_SCREENSHOTS"] != nil, "Set DOWNLINK_SCREENSHOTS=<dir> to run the tour")
+        outDir = URL(fileURLWithPath: env["DOWNLINK_SCREENSHOTS"]!)
+        if let dir = env["DOWNLINK_SIGNAL_DIR"] { signalDir = URL(fileURLWithPath: dir) }
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
     }
 
     private func launch(_ args: [String]) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += args + ["-darkslide.uitest", "1"]
+        app.launchArguments += args + ["-downlink.uitest", "1"]
         app.launch()
         return app
     }
@@ -43,13 +43,13 @@ final class ScreenshotTour: XCTestCase {
 
     func testTour() throws {
         // 1. First run: not paired yet (real camera address, Bluetooth method).
-        var app = launch(["-darkslide.cameraIP", "192.168.0.1", "-darkslide.method", "bluetooth"])
+        var app = launch(["-downlink.cameraIP", "192.168.0.1", "-downlink.method", "bluetooth"])
         sleep(2)
         shot(app, "1-pair")
         app.terminate()
 
         // 1b. Joining the camera's Wi-Fi (demo state, no camera needed).
-        app = launch(["-darkslide.demoJoinWiFi", "YES"])
+        app = launch(["-downlink.demoJoinWiFi", "YES"])
         sleep(2)
         shot(app, "1b-join-wifi")
         app.swipeUp()
@@ -59,7 +59,7 @@ final class ScreenshotTour: XCTestCase {
 
         // 1d. Connecting: nothing answers at this address, so it keeps trying with the loader up.
         // Two frames a moment apart, to catch the sweep and the camera's pulse mid-flight.
-        app = launch(["-darkslide.cameraIP", "127.0.0.2", "-darkslide.method", "bluetooth"])
+        app = launch(["-downlink.cameraIP", "127.0.0.2", "-downlink.method", "bluetooth"])
         sleep(2)
         shot(app, "1d-connecting")
         usleep(450_000)
@@ -67,7 +67,7 @@ final class ScreenshotTour: XCTestCase {
         app.terminate()
 
         // 2. Connected to the simulator, filtered to 3★ and 5★ (several ratings at once).
-        app = launch(["-darkslide.cameraIP", "127.0.0.1", "-darkslide.method", "bluetooth"])
+        app = launch(["-downlink.cameraIP", "127.0.0.1", "-downlink.method", "bluetooth"])
         XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 30))
         pickRatings(app, [5, 3]) { sleep(1); self.shot(app, "7-filter-menu") }
         XCTAssertTrue(photoCount(app).waitForExistence(timeout: 60))

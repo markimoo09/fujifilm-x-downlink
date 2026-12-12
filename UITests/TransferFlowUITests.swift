@@ -1,15 +1,15 @@
 import XCTest
 
 /// End-to-end test against the vcam camera simulator (see Tools/vcam.sh).
-/// Skipped unless DARKSLIDE_VCAM=1 is set, since it needs the simulator running.
+/// Skipped unless DOWNLINK_VCAM=1 is set, since it needs the simulator running.
 final class TransferFlowUITests: XCTestCase {
     private var signalDir: URL?
 
     override func setUpWithError() throws {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(env["DARKSLIDE_VCAM"] == "1", "Set DARKSLIDE_VCAM=1 with vcam running to run this test")
-        if let dir = env["DARKSLIDE_SIGNAL_DIR"] { signalDir = URL(fileURLWithPath: dir) }
+        try XCTSkipUnless(env["DOWNLINK_VCAM"] == "1", "Set DOWNLINK_VCAM=1 with vcam running to run this test")
+        if let dir = env["DOWNLINK_SIGNAL_DIR"] { signalDir = URL(fileURLWithPath: dir) }
     }
 
     private func launchApp() -> XCUIApplication {
@@ -22,7 +22,7 @@ final class TransferFlowUITests: XCTestCase {
             return false
         }
         // Point the app at the simulator on this Mac and start from a clean slate.
-        app.launchArguments += ["-darkslide.cameraIP", "127.0.0.1", "-darkslide.method", "bluetooth", "-darkslide.uitest", "1"]
+        app.launchArguments += ["-downlink.cameraIP", "127.0.0.1", "-downlink.method", "bluetooth", "-downlink.uitest", "1"]
         app.launch()
         return app
     }

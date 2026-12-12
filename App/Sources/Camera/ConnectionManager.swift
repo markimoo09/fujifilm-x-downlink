@@ -57,14 +57,14 @@ final class ConnectionManager {
     }
 
     var method: ConnectionMethod {
-        didSet { UserDefaults.standard.set(method.rawValue, forKey: "darkslide.method"); disconnect() ; refreshIdlePhase() }
+        didSet { UserDefaults.standard.set(method.rawValue, forKey: "downlink.method"); disconnect() ; refreshIdlePhase() }
     }
     /// Advanced: lets you point the app at a camera simulator. Real cameras are always 192.168.0.1.
     var cameraIP: String {
-        didSet { UserDefaults.standard.set(cameraIP, forKey: "darkslide.cameraIP") }
+        didSet { UserDefaults.standard.set(cameraIP, forKey: "downlink.cameraIP") }
     }
     var fullSizeImages: Bool {
-        didSet { UserDefaults.standard.set(fullSizeImages, forKey: "darkslide.fullSize") }
+        didSet { UserDefaults.standard.set(fullSizeImages, forKey: "downlink.fullSize") }
     }
 
     private let bluetooth = BluetoothLink()
@@ -94,17 +94,17 @@ final class ConnectionManager {
     /// The iPhone may not know this camera's Wi-Fi yet (just paired, or it stopped joining by
     /// itself): show the network and password to join by hand. Cleared once the camera answers.
     private var wifiJoinPending: Bool {
-        get { UserDefaults.standard.bool(forKey: "darkslide.wifiJoinPending") }
-        set { UserDefaults.standard.set(newValue, forKey: "darkslide.wifiJoinPending") }
+        get { UserDefaults.standard.bool(forKey: "downlink.wifiJoinPending") }
+        set { UserDefaults.standard.set(newValue, forKey: "downlink.wifiJoinPending") }
     }
 
     static let defaultCameraIP = "192.168.0.1"
 
     init() {
         let defaults = UserDefaults.standard
-        method = ConnectionMethod(rawValue: defaults.string(forKey: "darkslide.method") ?? "") ?? .bluetooth
-        cameraIP = defaults.string(forKey: "darkslide.cameraIP") ?? Self.defaultCameraIP
-        fullSizeImages = defaults.object(forKey: "darkslide.fullSize") as? Bool ?? true
+        method = ConnectionMethod(rawValue: defaults.string(forKey: "downlink.method") ?? "") ?? .bluetooth
+        cameraIP = defaults.string(forKey: "downlink.cameraIP") ?? Self.defaultCameraIP
+        fullSizeImages = defaults.object(forKey: "downlink.fullSize") as? Bool ?? true
         savedCamera = SavedCameraStore.load()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
@@ -116,15 +116,14 @@ final class ConnectionManager {
         bluetooth.onDisconnect = { [weak self] in self?.heardWhileWaiting.linkDropped = true }
         refreshIdlePhase()
         #if DEBUG
-        if defaults.bool(forKey: "darkslide.demoJoinWiFi") {
+        if defaults.bool(forKey: "downlink.demoJoinWiFi") {
             // Screenshot tour only: show the Wi-Fi step without a camera. Fake values.
             phase = .joinWiFi(ssid: "FUJIFILM-X-M5-DEMO", password: "demo-password")
         }
         #endif
     }
 
-    /// Kept as "Darkslide" after the rename to Downlink, so paired cameras still know this phone.
-    static var clientName: String { "Darkslide" }
+    static var clientName: String { "Downlink" }
 
     private var isSimulatorTarget: Bool { cameraIP != Self.defaultCameraIP }
 
@@ -536,7 +535,7 @@ final class ConnectionManager {
             Log.shared.info("Back in the app; still connected")
         }
         endBackgroundTask()
-        if UserDefaults.standard.bool(forKey: "darkslide.demoJoinWiFi") { return }
+        if UserDefaults.standard.bool(forKey: "downlink.demoJoinWiFi") { return }
         if stayDisconnected { return }
         if session == nil, loop == nil, phase != .needsPairing, phase != .pairing {
             if case .failed = phase { return }

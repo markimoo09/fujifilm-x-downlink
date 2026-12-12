@@ -26,7 +26,7 @@ final class Log: @unchecked Sendable {
     @ObservationIgnored private var flushScheduled = false
     @ObservationIgnored private let maxLines = 4000
     @ObservationIgnored private let fileURL: URL
-    @ObservationIgnored private let fileQueue = DispatchQueue(label: "darkslide.log.file")
+    @ObservationIgnored private let fileQueue = DispatchQueue(label: "downlink.log.file")
     @ObservationIgnored private let formatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss.SSS"
@@ -35,7 +35,7 @@ final class Log: @unchecked Sendable {
 
     private init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        fileURL = docs.appendingPathComponent("darkslide-log.txt")
+        fileURL = docs.appendingPathComponent("downlink-log.txt")
         // Keep the file from growing forever: start fresh if it is over 2 MB.
         if let size = try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int, size > 2_000_000 {
             try? FileManager.default.removeItem(at: fileURL)

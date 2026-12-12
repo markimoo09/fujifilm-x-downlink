@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct DarkslideApp: App {
+struct DownlinkApp: App {
     @State private var connection: ConnectionManager
     @State private var library: CameraLibrary
     @State private var queue: TransferQueue
@@ -9,10 +9,10 @@ struct DarkslideApp: App {
 
     init() {
         Log.installBridge()
-        if UserDefaults.standard.bool(forKey: "darkslide.uitest") {
+        if UserDefaults.standard.bool(forKey: "downlink.uitest") {
             // UI tests start from a clean slate.
             TransferLedger.shared.reset()
-            UserDefaults.standard.removeObject(forKey: "darkslide.filter.v1")
+            UserDefaults.standard.removeObject(forKey: "downlink.filter.v1")
         }
         let connection = ConnectionManager()
         let library = CameraLibrary(connection: connection)

@@ -32,7 +32,7 @@ int main(int argc, char **argv) {
 
     ds_install_callbacks(log_sink);
     int rc = 0;
-    ds_session *s = ds_open(ip, 55740, mode, "Darkslide-smoke", &rc);
+    ds_session *s = ds_open(ip, 55740, mode, "Downlink-smoke", &rc);
     if (s == NULL) { printf("FAIL open: %d\n", rc); return 1; }
     printf("ok   open: camera='%s' state=%d remote=%d\n", ds_camera_name(s), ds_camera_state(s), ds_supports_remote(s));
 
@@ -64,10 +64,10 @@ int main(int argc, char **argv) {
         printf("%s header read: rc=%d len=%u\n", rc ? "FAIL" : "ok  ", rc, hlen);
         if (rc) failures++;
 
-        struct sink sk = { fopen("/tmp/darkslide-smoke.jpg", "wb"), 0 };
+        struct sink sk = { fopen("/tmp/downlink-smoke.jpg", "wb"), 0 };
         rc = ds_download(s, first_jpeg, 1, on_chunk, &sk);
         fclose(sk.f);
-        printf("%s download: rc=%d bytes=%u -> /tmp/darkslide-smoke.jpg\n", rc ? "FAIL" : "ok  ", rc, sk.got);
+        printf("%s download: rc=%d bytes=%u -> /tmp/downlink-smoke.jpg\n", rc ? "FAIL" : "ok  ", rc, sk.got);
         if (rc) failures++;
     }
 

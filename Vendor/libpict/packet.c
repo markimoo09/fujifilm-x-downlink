@@ -174,14 +174,14 @@ unsigned int ptp_get_payload_length(struct PtpRuntime *r) {
 			ptp_panic("ptp_get_payload_length(): non data start packet");
 		}
 
-		// Darkslide: never report more than the DATA_END packet actually carries
+		// Downlink: never report more than the DATA_END packet actually carries
 		struct PtpIpHeader *de = (struct PtpIpHeader*)(r->data + ds->length);
 		if (de->length < 12) return 0;
 		if (ds->payload_length > de->length - 12) return de->length - 12;
 		return (int)ds->payload_length;
 	} else {
 		struct PtpBulkContainer *bulk = (struct PtpBulkContainer*)(r->data);
-		// Darkslide: clamp to the bytes actually received so this can't underflow or overrun
+		// Downlink: clamp to the bytes actually received so this can't underflow or overrun
 		uint32_t length = bulk->length;
 		if (length > r->data_filled_length) length = r->data_filled_length;
 		if (length < 12) return 0;

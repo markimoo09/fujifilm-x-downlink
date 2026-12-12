@@ -82,7 +82,7 @@ const char *get_val_name(uint32_t code, uint32_t val) {
 	return NULL;
 }
 
-// Darkslide: true if `need` more bytes fit at offset `of` in a payload of `len` bytes
+// Downlink: true if `need` more bytes fit at offset `of` in a payload of `len` bytes
 #define FUJI_HAS_BYTES(of, need, len) ((size_t)(of) <= (size_t)(len) && (size_t)(len) - (size_t)(of) >= (size_t)(need))
 
 int fuji_register_device_info(struct PtpRuntime *r, struct FujiPropDescList *list) {

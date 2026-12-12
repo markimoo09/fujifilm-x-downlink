@@ -176,7 +176,7 @@ int fuji_get_events(struct PtpRuntime *r) {
 	uint16_t length, code;
 	uint32_t value;
 
-	// Darkslide: clamp the event count to what the payload actually holds
+	// Downlink: clamp the event count to what the payload actually holds
 	unsigned int payload_length = ptp_get_payload_length(r);
 	if (payload_length < 2) {
 		ptp_mutex_unlock(r);
@@ -439,7 +439,7 @@ static int fuji_xapp_config_card(struct PtpRuntime *r) {
 		size_t payload_length = ptp_get_payload_length(r);
 		if (payload_length < 4) { ptp_mutex_unlock(r); return PTP_IO_ERR; }
 		ptp_read_u32(ptp_get_payload(r), &n);
-		// Darkslide: never trust the count beyond what the payload holds
+		// Downlink: never trust the count beyond what the payload holds
 		if ((size_t)n > (payload_length - 4) / 4) {
 			ptp_verbose_log(r, "Object handle count %u exceeds payload (%zu bytes)\n", n, payload_length);
 			ptp_mutex_unlock(r);
@@ -643,7 +643,7 @@ int fuji_setup(struct PtpRuntime *r, const char *client_name) {
 	return 0;
 }
 
-// Darkslide: init response is ~0x44 bytes; anything far bigger is bogus
+// Downlink: init response is ~0x44 bytes; anything far bigger is bogus
 #define FUJI_MAX_INIT_RESP 0x1000
 // Zeroed bytes kept after the init response (covers every field of PtpFujiInitResp)
 #define FUJI_INIT_RESP_PAD (sizeof(struct PtpFujiInitResp) + 2)
@@ -728,7 +728,7 @@ static uint8_t *my_add(void *arg, uint8_t *buffer, unsigned int new_len, unsigne
 	int rc = ptp_get_partial_object(i->r, i->handle, old_len, new_len - old_len);
 	if (rc) return NULL;
 
-	// Darkslide: the camera may send more than asked for; don't copy past the new buffer
+	// Downlink: the camera may send more than asked for; don't copy past the new buffer
 	unsigned int n = ptp_get_payload_length(i->r);
 	if (n > new_len - old_len) n = new_len - old_len;
 	memcpy(i->buffer + old_len, ptp_get_payload(i->r), n);
@@ -760,7 +760,7 @@ static int ptp_get_partial_exif(struct PtpRuntime *r, int handle, unsigned int *
 	};
 
 	if (temp.buffer == NULL) { ptp_mutex_unlock(r); return PTP_OUT_OF_MEM; }
-	// Darkslide: clamp to the buffer size in case the camera sends more than requested
+	// Downlink: clamp to the buffer size in case the camera sends more than requested
 	unsigned int got = ptp_get_payload_length(r);
 	if (got > (unsigned int)max_size) got = (unsigned int)max_size;
 	memcpy(temp.buffer, ptp_get_payload(r), got);
@@ -1084,7 +1084,7 @@ int ptp_fuji_get_object_handles(struct PtpRuntime *r, struct PtpArray **a) {
 	return 0;
 }
 
-// Darkslide: a live view JPEG is well under this; reject anything larger
+// Downlink: a live view JPEG is well under this; reject anything larger
 #define FUJI_MAX_LIVEVIEW_FRAME (16 * 1024 * 1024)
 
 int ptp_fuji_read_liveview_frame(struct PtpRuntime *r, unsigned int *size) {

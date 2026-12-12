@@ -1,4 +1,4 @@
-# Darkslide
+# Downlink
 
 An iPhone app that transfers photos from a Fujifilm camera without the official app's dropped connections.
 You filter by star rating, file type and date, then tap once. If the link drops, it reconnects on its own and
@@ -17,8 +17,8 @@ the app; the iPhone parts are written in Swift.
 
 ## Install on your iPhone (free, no paid developer account)
 
-1. Open `Darkslide.xcodeproj` in Xcode.
-2. Click the **Darkslide** target, open **Signing & Capabilities**, and set **Team** to your Apple ID's
+1. Open `Downlink.xcodeproj` in Xcode.
+2. Click the **Downlink** target, open **Signing & Capabilities**, and set **Team** to your Apple ID's
    *Personal Team*. If you haven't signed in yet, use Xcode → Settings → Accounts.
 3. If Xcode says the bundle ID is taken, change `PRODUCT_BUNDLE_IDENTIFIER` in `Config/Signing.xcconfig`.
 4. Plug in your iPhone, choose it as the run destination, and press **Run** (⌘R).
@@ -63,7 +63,7 @@ Settings → **Connection log** shows everything the camera library said. The sh
 ## Development
 
 - After adding or removing files, run `xcodegen` to regenerate the Xcode project.
-- To run the unit tests: `xcodebuild -scheme Darkslide -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test`
+- To run the unit tests: `xcodebuild -scheme Downlink -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test`
 - To test without a camera, use [vcam](https://github.com/petabyt/vcam), which simulates a Fujifilm camera.
   Build its Docker image (`docker build -t vcam-fuji <vcam checkout>`), then:
   - `Tools/vcam.sh <folder-with-DCIM> xapp` starts a simulated X-T5. In the app, set **Settings → Camera address** to `127.0.0.1`.
@@ -73,4 +73,4 @@ Settings → **Connection log** shows everything the camera library said. The sh
 - Camera photos live in `App/Resources/Cameras` with `catalogue.json` (model names and the aliases cameras report).
   They come from Wikimedia Commons; authors and licences are in `App/Resources/Cameras/CREDITS.md`, which the app
   also shows under Settings → Camera photo credits. Several are CC BY-SA, so keep the credits with the images.
-- The vendored C libraries carry local hardening patches (marked `// Darkslide:`); see `Vendor/VERSIONS.md`.
+- The vendored C libraries carry local hardening patches (marked `// Downlink:`); see `Vendor/VERSIONS.md`.

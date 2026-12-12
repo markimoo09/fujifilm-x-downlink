@@ -6,7 +6,7 @@ import SwiftUI
 /// Disconnected it sits dim and desaturated; while it connects it pulses with light.
 struct CameraHero: View {
     @Environment(ConnectionManager.self) private var connection
-    @AppStorage("darkslide.preferredModel") private var preferredModel = "x-m5"
+    @AppStorage("downlink.preferredModel") private var preferredModel = "x-m5"
 
     var body: some View {
         VStack(spacing: 0) {

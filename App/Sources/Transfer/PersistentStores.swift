@@ -2,7 +2,7 @@ import Foundation
 
 /// One queue for cache files written in the background, so writes to the same file land
 /// in the order they were made (an older snapshot never overwrites a newer one).
-let cacheWriteQueue = DispatchQueue(label: "darkslide.cache-writes", qos: .utility)
+let cacheWriteQueue = DispatchQueue(label: "downlink.cache-writes", qos: .utility)
 
 /// Which files have already been saved to Photos, so reconnecting or transferring
 /// again never creates duplicates. Keyed by camera name + file identity.

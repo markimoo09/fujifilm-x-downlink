@@ -13,7 +13,7 @@ and the libpak module glue are left out. App-specific glue lives in App/Bridge.
 ## Local patches (network input hardening)
 
 The camera is reached over Wi-Fi that anyone can impersonate, so lengths and counts read off
-the wire are bounds-checked before use. Patched spots are marked `// Darkslide:` in the source.
+the wire are bounds-checked before use. Patched spots are marked `// Downlink:` in the source.
 
 - `libpict/libpict.h`: `PTP_MAX_RECEIVE_SIZE` (64 MB) cap for a single transaction.
 - `libpict/transport.c`: `ptpusb_read_all_packets` rejects container lengths < 12 or above the cap

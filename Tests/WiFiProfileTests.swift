@@ -1,5 +1,5 @@
 import XCTest
-@testable import Darkslide
+@testable import Downlink
 
 final class WiFiProfileTests: XCTestCase {
     func testProfileDescribesHiddenWPANetwork() throws {

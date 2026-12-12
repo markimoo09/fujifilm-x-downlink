@@ -67,7 +67,7 @@ final class CameraSession: @unchecked Sendable {
     /// Connects and runs the full camera handshake. Blocks until the camera accepts
     /// (newer bodies may ask you to press OK on the camera the first time).
     static func open(ip: String, port: Int32 = 55740, mode: Mode, clientName: String) async throws -> CameraSession {
-        let queue = DispatchQueue(label: "darkslide.camera", qos: .userInitiated)
+        let queue = DispatchQueue(label: "downlink.camera", qos: .userInitiated)
         return try await withCheckedThrowingContinuation { cont in
             queue.async {
                 ds_set_cancel(0)

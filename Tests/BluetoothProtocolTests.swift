@@ -1,9 +1,9 @@
 import XCTest
-@testable import Darkslide
+@testable import Downlink
 
 final class BluetoothProtocolTests: XCTestCase {
     func testClientNameIsNulTerminated() {
-        XCTAssertEqual(BluetoothLink.clientNameBytes("Darkslide"), Data("Darkslide".utf8) + Data([0]))
+        XCTAssertEqual(BluetoothLink.clientNameBytes("Downlink"), Data("Downlink".utf8) + Data([0]))
     }
 
     func testClientNameFitsThirtyBytesWithoutSplittingCharacters() {

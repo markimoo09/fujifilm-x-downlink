@@ -3,7 +3,7 @@ import Security
 
 /// Tiny Keychain wrapper for the camera's Wi-Fi password.
 enum Keychain {
-    private static let service = "darkslide"
+    private static let service = "downlink"
 
     static func write(_ value: String, account: String) {
         delete(account: account)

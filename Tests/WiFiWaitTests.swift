@@ -1,5 +1,5 @@
 import XCTest
-@testable import Darkslide
+@testable import Downlink
 
 /// When to stop waiting for the camera on Wi-Fi and wake it again, from the field logs.
 final class WiFiWaitTests: XCTestCase {

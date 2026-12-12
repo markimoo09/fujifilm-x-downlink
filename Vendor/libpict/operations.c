@@ -13,7 +13,7 @@ static struct PtpArray *dup_uint_array(const uint8_t *buf, size_t buf_length) {
 	int of = 0;
 	if (buf_length >= 4) of = ptp_read_u32(buf, &length);
 
-	// Darkslide: never trust the count beyond what the payload holds
+	// Downlink: never trust the count beyond what the payload holds
 	if ((size_t)length > (buf_length - (size_t)of) / 4) length = (uint32_t)((buf_length - (size_t)of) / 4);
 
 	struct PtpArray *dup = malloc(sizeof(struct PtpArray) + (size_t)length * 4);
@@ -50,7 +50,7 @@ int ptpip_init_command_request(struct PtpRuntime *r, const char *device_name) {
 	// Read the packet size, then receive the rest
 	int x = ptpip_cmd_read(r, r->data, 4);
 	if (x != 4) return PTP_IO_ERR;
-	// Darkslide: p->length now holds the camera's length; bound it before using it
+	// Downlink: p->length now holds the camera's length; bound it before using it
 	if (p->length < 8 || p->length > 0x1000) return PTP_IO_ERR;
 	x = ptpip_cmd_read(r, r->data + 4, p->length - 4);
 	if (x < 0) return PTP_IO_ERR;

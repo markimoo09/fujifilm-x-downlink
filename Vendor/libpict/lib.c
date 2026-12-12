@@ -103,7 +103,7 @@ int ptp_buffer_resize(struct PtpRuntime *r, size_t size) {
 	if (size <= r->data_length) return 0;
 
 	static int extra = 100000;
-	// Darkslide: keep the old buffer (and its length) if realloc fails, and don't overflow data_length
+	// Downlink: keep the old buffer (and its length) if realloc fails, and don't overflow data_length
 	if (size > (size_t)UINT32_MAX - extra) return PTP_OUT_OF_MEM;
 	ptp_verbose_log(r, "Extending IO buffer to %X\n", size + extra);
 	uint8_t *data = realloc(r->data, size + extra);

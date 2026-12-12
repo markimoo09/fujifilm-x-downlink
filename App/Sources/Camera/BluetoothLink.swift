@@ -16,7 +16,7 @@ struct SavedCamera: Codable, Equatable {
 }
 
 enum SavedCameraStore {
-    private static let key = "darkslide.savedCamera.v1"
+    private static let key = "downlink.savedCamera.v1"
 
     static func load() -> SavedCamera? {
         guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
@@ -162,9 +162,7 @@ final class BluetoothLink: NSObject {
     private var notifications: [CBUUID: [Data]] = [:]
     private var notificationWaiters: [CBUUID: Waiter<Data?>] = [:]
 
-    /// The name the camera registered us under. It stays "Darkslide" after the rename to Downlink:
-    /// changing it would make paired cameras treat the phone as a new device.
-    var clientName = "Darkslide"
+    var clientName = "Downlink"
     /// Called when the camera's Bluetooth link drops.
     var onDisconnect: (() -> Void)?
     /// Called when the camera reports its access point on (true) or off (false).
@@ -396,7 +394,7 @@ final class BluetoothLink: NSObject {
         stage("Bluetooth connected")
         try await discoverEverything()
         if characteristics[UUIDs.identificationNumber] != nil {
-            // Paired the old way (an earlier Darkslide), or the number was lost: the camera
+            // Paired the old way (an earlier Downlink), or the number was lost: the camera
             // won't accept a registration now, only right after pairing.
             guard let stored = saved.identificationNumber else { throw BTError.needsRepair }
             _ = try await register(storedID: stored)

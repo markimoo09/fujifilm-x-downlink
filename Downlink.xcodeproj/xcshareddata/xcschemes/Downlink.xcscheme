@@ -15,10 +15,10 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "03383EA1D85B8F2F126AB266"
-               BuildableName = "Darkslide.app"
-               BlueprintName = "Darkslide"
-               ReferencedContainer = "container:Darkslide.xcodeproj">
+               BlueprintIdentifier = "AE87446A2C1B917C8EF245D5"
+               BuildableName = "Downlink.app"
+               BlueprintName = "Downlink"
+               ReferencedContainer = "container:Downlink.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
          <BuildActionEntry
@@ -29,10 +29,10 @@
             buildForAnalyzing = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "7EF0D3F16D15FB0A66273639"
-               BuildableName = "DarkslideTests.xctest"
-               BlueprintName = "DarkslideTests"
-               ReferencedContainer = "container:Darkslide.xcodeproj">
+               BlueprintIdentifier = "76F4602B7B00F1DBCA6BF74A"
+               BuildableName = "DownlinkTests.xctest"
+               BlueprintName = "DownlinkTests"
+               ReferencedContainer = "container:Downlink.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
          <BuildActionEntry
@@ -43,10 +43,10 @@
             buildForAnalyzing = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "5FA25141C7B4115FACD00BB7"
-               BuildableName = "DarkslideUITests.xctest"
-               BlueprintName = "DarkslideUITests"
-               ReferencedContainer = "container:Darkslide.xcodeproj">
+               BlueprintIdentifier = "BF94E2CFA7A46DB316EA2EE0"
+               BuildableName = "DownlinkUITests.xctest"
+               BlueprintName = "DownlinkUITests"
+               ReferencedContainer = "container:Downlink.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -60,10 +60,10 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "03383EA1D85B8F2F126AB266"
-            BuildableName = "Darkslide.app"
-            BlueprintName = "Darkslide"
-            ReferencedContainer = "container:Darkslide.xcodeproj">
+            BlueprintIdentifier = "AE87446A2C1B917C8EF245D5"
+            BuildableName = "Downlink.app"
+            BlueprintName = "Downlink"
+            ReferencedContainer = "container:Downlink.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
       <Testables>
@@ -72,10 +72,10 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "7EF0D3F16D15FB0A66273639"
-               BuildableName = "DarkslideTests.xctest"
-               BlueprintName = "DarkslideTests"
-               ReferencedContainer = "container:Darkslide.xcodeproj">
+               BlueprintIdentifier = "76F4602B7B00F1DBCA6BF74A"
+               BuildableName = "DownlinkTests.xctest"
+               BlueprintName = "DownlinkTests"
+               ReferencedContainer = "container:Downlink.xcodeproj">
             </BuildableReference>
          </TestableReference>
          <TestableReference
@@ -83,10 +83,10 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "5FA25141C7B4115FACD00BB7"
-               BuildableName = "DarkslideUITests.xctest"
-               BlueprintName = "DarkslideUITests"
-               ReferencedContainer = "container:Darkslide.xcodeproj">
+               BlueprintIdentifier = "BF94E2CFA7A46DB316EA2EE0"
+               BuildableName = "DownlinkUITests.xctest"
+               BlueprintName = "DownlinkUITests"
+               ReferencedContainer = "container:Downlink.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
@@ -107,10 +107,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "03383EA1D85B8F2F126AB266"
-            BuildableName = "Darkslide.app"
-            BlueprintName = "Darkslide"
-            ReferencedContainer = "container:Darkslide.xcodeproj">
+            BlueprintIdentifier = "AE87446A2C1B917C8EF245D5"
+            BuildableName = "Downlink.app"
+            BlueprintName = "Downlink"
+            ReferencedContainer = "container:Downlink.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -124,10 +124,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "03383EA1D85B8F2F126AB266"
-            BuildableName = "Darkslide.app"
-            BlueprintName = "Darkslide"
-            ReferencedContainer = "container:Darkslide.xcodeproj">
+            BlueprintIdentifier = "AE87446A2C1B917C8EF245D5"
+            BuildableName = "Downlink.app"
+            BlueprintName = "Downlink"
+            ReferencedContainer = "container:Downlink.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>
