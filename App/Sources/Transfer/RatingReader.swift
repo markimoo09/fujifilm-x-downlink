@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Reads the in-camera star rating (and capture date) from the first bytes of a JPEG,
@@ -16,6 +17,10 @@ enum RatingReader {
         var orientation: Int?
         /// Where the small JPEG thumbnail embedded in the EXIF header sits in the data.
         var thumbnail: Range<Int>?
+        /// The full image's stored size (EXIF PixelX/YDimension, before orientation), if given.
+        /// Fujifilm pads the 160×120 thumbnail of a 3:2 photo with black bands; this says
+        /// how much of it is picture.
+        var pixelSize: CGSize?
     }
 
     enum Outcome: Equatable {
@@ -36,6 +41,7 @@ enum RatingReader {
         var date: Date?
         var orientation: Int?
         var thumbnail: Range<Int>?
+        var pixelSize: CGSize?
 
         var i = 2
         var reachedImageData = false
@@ -60,6 +66,7 @@ enum RatingReader {
                     makerRating = exif.makerRating ?? makerRating
                     date = exif.date ?? date
                     orientation = exif.orientation ?? orientation
+                    pixelSize = exif.pixelSize ?? pixelSize
                     if let t = exif.thumbnail {
                         let base = segStart + 6 // the TIFF header's position in the file
                         thumbnail = (base + t.lowerBound)..<(base + t.upperBound)
@@ -77,7 +84,8 @@ enum RatingReader {
         }
 
         let rating = (xmpRating ?? exifRating ?? makerRating).map { min(max($0, 0), 5) }
-        return .done(Result(rating: rating, captureDate: date, orientation: orientation, thumbnail: thumbnail))
+        return .done(Result(rating: rating, captureDate: date, orientation: orientation,
+                            thumbnail: thumbnail, pixelSize: pixelSize))
     }
 
     // MARK: XMP
@@ -98,7 +106,7 @@ enum RatingReader {
 
     // MARK: EXIF / TIFF
 
-    struct TIFFResult { var rating: Int?; var makerRating: Int?; var date: Date?; var orientation: Int?; var thumbnail: Range<Int>? }
+    struct TIFFResult { var rating: Int?; var makerRating: Int?; var date: Date?; var orientation: Int?; var thumbnail: Range<Int>?; var pixelSize: CGSize? }
 
     static func parseTIFF(_ t: [UInt8]) -> TIFFResult {
         var out = TIFFResult()
@@ -132,8 +140,11 @@ enum RatingReader {
         }
 
         if let exifIFD {
+            var width: Int?, height: Int?
             r.forEachEntry(ifd: exifIFD) { tag, type, count, valueOffset in
                 switch tag {
+                case 0xA002: width = r.intValue(type: type, count: count, at: valueOffset)
+                case 0xA003: height = r.intValue(type: type, count: count, at: valueOffset)
                 case 0x9003: // DateTimeOriginal
                     if let s = r.ascii(type: type, count: count, at: valueOffset) { out.date = exifDate(s) }
                 case 0x927C: // MakerNote
@@ -142,6 +153,7 @@ enum RatingReader {
                 default: break
                 }
             }
+            if let width, let height, width > 0, height > 0 { out.pixelSize = CGSize(width: width, height: height) }
         }
         return out
     }

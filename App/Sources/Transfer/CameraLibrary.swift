@@ -59,6 +59,11 @@ final class CameraLibrary {
     private let connection: ConnectionManager
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var lastGeneration = -1
+    /// Set by `rescan`; the next scan throws away the remembered file details first.
+    @ObservationIgnored private var forgetRemembered = false
+    /// The card listing was spot-checked on this connection at this count, so filter
+    /// changes don't check it again.
+    @ObservationIgnored private var trustedListing: (generation: Int, count: Int)?
     private var cameraKey: String { connection.cameraName }
 
     init(connection: ConnectionManager) {
@@ -177,14 +182,25 @@ final class CameraLibrary {
     func rescan() {
         items.removeAll()
         thumbFailures.removeAll()
-        ObjectCache.forget(camera: cameraKey)
+        trustedListing = nil
+        forgetRemembered = true
         scheduleScan(forceRecount: true)
     }
 
+    /// One scan at a time: the new one starts only after the cancelled one has stopped,
+    /// so the old one can't publish its list or flip `isScanning` under the new one.
     private func scheduleScan(forceRecount: Bool = false, ignoreDateStop: Bool = false) {
-        scanTask?.cancel()
+        let previous = scanTask
+        previous?.cancel()
         scanTask = Task { [weak self] in
-            await self?.scan(forceRecount: forceRecount, ignoreDateStop: ignoreDateStop)
+            await previous?.value
+            guard let self, !Task.isCancelled else { return }
+            if self.forgetRemembered {
+                // After the old scan's last save, so that save can't bring the memory back.
+                self.forgetRemembered = false
+                ObjectCache.forget(camera: self.cameraKey)
+            }
+            await self.scan(forceRecount: forceRecount, ignoreDateStop: ignoreDateStop)
         }
     }
 
@@ -194,10 +210,10 @@ final class CameraLibrary {
         lastError = nil
         defer { isScanning = false; RatingCache.shared.flush() }
         do {
-            let count = try await connection.withSession { try await $0.objectCount() }
+            let count = try await camera { try await $0.objectCount() }
             if count != totalOnCard || forceRecount {
                 // Keep what we already know if the card only grew (you took more photos).
-                if count < totalOnCard { items.removeAll() }
+                if count < totalOnCard { items.removeAll(); trustedListing = nil }
                 totalOnCard = count
             }
             try await listObjects(count: count, ignoreDateStop: ignoreDateStop)
@@ -212,7 +228,6 @@ final class CameraLibrary {
     /// Walks the card from newest to oldest so recent shots appear first, and so a date
     /// filter lets us stop once we're clearly past the photos you asked for.
     private func listObjects(count: Int, ignoreDateStop: Bool) async throws {
-        let known = Dictionary(items.map { ($0.object.handle, $0) }, uniquingKeysWith: { a, _ in a })
         var result: [CameraItem] = []
         let lowerBound = ignoreDateStop ? nil : filter.earliestDate(lastTransfer: lastTransferDate)
         var olderInARow = 0
@@ -220,10 +235,11 @@ final class CameraLibrary {
         scanProgress = (0, count)
         guard count > 0 else { items = []; return }
 
-        let handles = try await connection.withSession { try await $0.handles(count: count) }
+        let handles = try await camera { try await $0.handles(count: count) }
         let camera = cameraKey
-        var cache = try await validatedCache(camera: camera, handles: handles.compactMap { $0 })
-        var cacheDirty = false
+        var (cache, cacheDirty) = try await rememberedObjects(camera: camera, handles: handles.compactMap { $0 }, count: count)
+        try Task.checkCancellation()
+        let known = Dictionary(items.map { ($0.object.handle, $0) }, uniquingKeysWith: { a, _ in a })
         defer { if cacheDirty { ObjectCache.save(cache, camera: camera) } }
 
         func object(for handle: UInt32) async throws -> CameraObject? {
@@ -248,7 +264,10 @@ final class CameraLibrary {
             if let existing = known[handle] {
                 item = existing
             } else {
-                guard let obj = try await object(for: handle) else { continue }
+                let obj = try await object(for: handle)
+                // Cancelled while waiting on the camera: a newer scan owns the list now.
+                try Task.checkCancellation()
+                guard let obj else { continue }
                 item = CameraItem(object: obj)
                 item.rating = RatingCache.shared.rating(camera: camera, object: obj)
                 item.ratingChecked = item.rating != nil
@@ -271,36 +290,72 @@ final class CameraLibrary {
                 }
             }
         }
+        try Task.checkCancellation()
         publish(result, keepingOlderThan: known)
     }
 
-    /// The file details remembered from earlier connections, if the card still matches:
-    /// a few remembered handles are checked against the camera, and any difference
-    /// (another card, deleted photos) throws the memory away.
-    private func validatedCache(camera: String, handles: [UInt32]) async throws -> [UInt32: CameraObject] {
-        let cache = ObjectCache.load(camera: camera)
-        guard !cache.isEmpty else { return [:] }
-        let present = handles.filter { cache[$0] != nil }
-        guard !present.isEmpty else { return [:] }
-        var samples = [present.first!, present[present.count / 2], present.last!]
-        samples = Array(Set(samples))
-        for h in samples {
-            let fresh = try await info(h)
-            if fresh != cache[h] {
-                Log.shared.info("Card changed since last time; reading it again")
-                ObjectCache.forget(camera: camera)
-                return [:]
-            }
+    /// What we know about each handle from earlier scans and earlier connections, if the
+    /// card still matches. Both the list on screen and the saved memory are checked: after
+    /// photos are deleted or another card goes in, a handle can name a different file, and
+    /// trusting it would show (and transfer) the wrong photo. Any difference throws both away.
+    /// Returns the memory, trimmed to handles on the card, and whether it needs saving.
+    private func rememberedObjects(camera: String, handles: [UInt32], count: Int) async throws -> ([UInt32: CameraObject], Bool) {
+        var remembered = await ObjectCache.load(camera: camera)
+        let saved = remembered.count
+        for item in items { remembered[item.id] = item.object }
+        let onCard = Set(handles)
+        remembered = remembered.filter { onCard.contains($0.key) }
+        var dirty = remembered.count != saved
+
+        let generation = connection.connectionGeneration
+        if let t = trustedListing, t.generation == generation, t.count == count {
+            return (remembered, dirty)
         }
-        Log.shared.verbose("Using \(present.count) remembered file details")
-        return cache
+        let matches = try await Self.rememberedStillMatches(remembered, handles: handles) { try await self.info($0) }
+        try Task.checkCancellation()
+        if !matches {
+            Log.shared.info("Card changed since last time; reading it again")
+            items.removeAll()
+            remembered = [:]
+            dirty = saved > 0
+        } else if !remembered.isEmpty {
+            Log.shared.verbose("Using \(remembered.count) remembered file details")
+        }
+        trustedListing = (generation, count)
+        return (remembered, dirty)
+    }
+
+    /// Spot-checks remembered file details against the camera: both ends of the card's list
+    /// and three points between. A deletion renumbers everything after it, which the far
+    /// end catches; a new photo at the near end, which the first one catches.
+    static func rememberedStillMatches(_ remembered: [UInt32: CameraObject], handles: [UInt32],
+                                       fetch: (UInt32) async throws -> CameraObject?) async throws -> Bool {
+        let present = handles.filter { remembered[$0] != nil }
+        guard !present.isEmpty else { return true }
+        let n = present.count - 1
+        var checked = Set<UInt32>()
+        for index in [0, n / 4, n / 2, 3 * n / 4, n] {
+            let h = present[index]
+            guard checked.insert(h).inserted else { continue }
+            if try await fetch(h) != remembered[h] { return false }
+        }
+        return true
+    }
+
+    /// A camera call for the library's background work (scan, thumbnails, previews).
+    /// Unlike a bare `withSession`, it never dials the camera: after you disconnect, or the
+    /// app closes the session for the background, it stops instead of reconnecting.
+    /// A link that drops mid-call is still retried once the connection loop is back.
+    private func camera<T>(retries: Int = 2, _ body: (CameraSession) async throws -> T) async throws -> T {
+        guard connection.session != nil else { throw CancellationError() }
+        return try await connection.withSession(retries: retries, body)
     }
 
     /// Object info, or nil for entries the camera won't describe (folders and the like).
     /// Connection problems still throw so the caller reconnects.
     private func info(_ handle: UInt32) async throws -> CameraObject? {
         do {
-            let obj = try await connection.withSession { try await $0.objectInfo(handle: handle) }
+            let obj = try await camera { try await $0.objectInfo(handle: handle) }
             return obj.filename.isEmpty || obj.format == 0x3001 /* folder */ ? nil : obj
         } catch let e as CameraError where !e.isConnectionLost && !e.isCancelled {
             Log.shared.verbose("Skipping handle \(handle): \(e)")
@@ -326,13 +381,17 @@ final class CameraLibrary {
 
     private func publish(_ newest: [CameraItem], keepingOlderThan known: [UInt32: CameraItem]) {
         let seen = Set(newest.map(\.id))
-        // Keep what changed meanwhile (ratings read by the thumbnail loader).
+        // Keep what changed meanwhile: ratings read by the thumbnail loader, photos
+        // transferred while the scan ran.
         let current = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let fresh = newest.map { n -> CameraItem in
-            guard let c = current[n.id], c.object == n.object, c.ratingChecked, !n.ratingChecked else { return n }
+            guard let c = current[n.id], c.object == n.object else { return n }
             var merged = n
-            merged.rating = c.rating
-            merged.ratingChecked = true
+            if c.ratingChecked && !n.ratingChecked {
+                merged.rating = c.rating
+                merged.ratingChecked = true
+            }
+            merged.alreadyTransferred = n.alreadyTransferred || c.alreadyTransferred
             return merged
         }
         let rest = items.filter { !seen.contains($0.id) && known[$0.id] != nil }
@@ -377,7 +436,7 @@ final class CameraLibrary {
             return try await readJPEGHeader(handle: obj.handle, at: 0, limit: obj.size)
         case .raw:
             // RAF files carry a full JPEG preview; its offset is a big-endian u32 at byte 84.
-            let header = try await connection.withSession { try await $0.readBytes(handle: obj.handle, offset: 0, length: 160) }
+            let header = try await camera { try await $0.readBytes(handle: obj.handle, offset: 0, length: 160) }
             guard header.count >= 92 else { return nil }
             let off = header[header.startIndex + 84..<header.startIndex + 88].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
             guard off > 0, off < obj.size else { return nil }
@@ -388,10 +447,12 @@ final class CameraLibrary {
     }
 
     private func readJPEGHeader(handle: UInt32, at offset: UInt32, limit: UInt32) async throws -> (data: Data, result: RatingReader.Result)? {
-        var length: UInt32 = min(65_536, limit)
+        // The X-M5 writes a ~64 KB EXIF segment (with the thumbnail), then the XMP with the
+        // rating, ending near 78 KB. Reading 96 KB gets both in one trip instead of two.
+        var length: UInt32 = min(98_304, limit)
         while true {
             let len = length
-            let data = try await connection.withSession { try await $0.readBytes(handle: handle, offset: offset, length: len) }
+            let data = try await camera { try await $0.readBytes(handle: handle, offset: offset, length: len) }
             switch RatingReader.parse(data) {
             case .done(let result): return (data, result)
             case .notJPEG: return nil
@@ -465,6 +526,7 @@ final class CameraLibrary {
     }
 
     private func runThumbWorker() async {
+        defer { RatingCache.shared.flush() } // ratings read along the way
         while let item = wanted.popLast() {
             guard connection.session != nil, !Task.isCancelled else {
                 wanted.append(item) // try again once reconnected
@@ -479,6 +541,9 @@ final class CameraLibrary {
                     thumbFailures[item.object.stableKey, default: 0] += 1
                 }
             } catch let e as CameraError where e.isConnectionLost {
+                // Out of retries (GetThumb has none): close the dead session so the
+                // connection loop reconnects; `connectionChanged` restarts this worker.
+                connection.reportConnectionLost(e)
                 wanted.append(item)
                 return
             } catch is CancellationError {
@@ -506,22 +571,49 @@ final class CameraLibrary {
     private func fetchThumbnail(_ item: CameraItem) async throws -> UIImage? {
         let obj = item.object
         var orientation = 1
+        var pixelSize: CGSize?
         var data: Data?
         if obj.kind == .jpeg || obj.kind == .raw, let header = try await readHeader(obj) {
             if !item.ratingChecked { setRating(header.result.rating ?? 0, for: obj) }
             orientation = header.result.orientation ?? 1
+            pixelSize = header.result.pixelSize
             if let range = header.result.thumbnail, range.upperBound <= header.data.count {
                 let start = header.data.startIndex
                 data = header.data[(start + range.lowerBound)..<(start + range.upperBound)]
             }
         }
         if data == nil {
-            data = try await connection.withSession(retries: 0) { try await $0.thumbnail(handle: obj.handle) }
+            data = try await camera(retries: 0) { try await $0.thumbnail(handle: obj.handle) }
         }
-        guard let data, let raw = UIImage(data: data) else { return nil }
-        let image = Self.upright(raw, exifOrientation: orientation)
+        guard let data, let decoded = UIImage(data: data), let cg = decoded.cgImage else { return nil }
+        let trimmed = UIImage(cgImage: Self.trimLetterbox(cg, imageSize: pixelSize))
+        let image = Self.upright(trimmed, exifOrientation: orientation)
         ThumbDisk.save(image, camera: cameraKey, key: obj.stableKey)
         return image
+    }
+
+    /// Cuts off the black bands Fujifilm adds to fit a 3:2 photo into its 160×120 thumbnail
+    /// (they'd show as stripes in a square cell). `imageSize` is the full image's stored
+    /// size; with none, the thumbnail is returned as is. Trims a pixel more on the band
+    /// sides, where JPEG blocks smear black into the picture.
+    static func trimLetterbox(_ cg: CGImage, imageSize: CGSize?) -> CGImage {
+        guard let size = imageSize, size.width > 0, size.height > 0, cg.width > 4, cg.height > 4 else { return cg }
+        let w = CGFloat(cg.width), h = CGFloat(cg.height)
+        let aspect = size.width / size.height
+        let rect: CGRect
+        if w / h < aspect * 0.98 {          // bands above and below
+            let content = w / aspect
+            let top = ((h - content) / 2).rounded(.up) + 1
+            rect = CGRect(x: 0, y: top, width: w, height: h - 2 * top)
+        } else if w / h > aspect * 1.02 {   // bands left and right
+            let content = h * aspect
+            let left = ((w - content) / 2).rounded(.up) + 1
+            rect = CGRect(x: left, y: 0, width: w - 2 * left, height: h)
+        } else {
+            return cg
+        }
+        guard rect.width >= 8, rect.height >= 8 else { return cg }
+        return cg.cropping(to: rect) ?? cg
     }
 
     /// Applies an EXIF orientation by redrawing, so the saved file is upright too.
@@ -568,7 +660,7 @@ final class CameraLibrary {
         guard item.object.kind == .jpeg || item.object.kind == .heif, connection.session != nil else { return nil }
         let handle = item.id
         do {
-            try await connection.withSession(retries: 1) { session in
+            try await camera(retries: 1) { session in
                 try await session.download(handle: handle, fullSize: false, to: file) { _, _ in }
             }
         } catch {
@@ -616,8 +708,11 @@ final class CameraLibrary {
 /// Thumbnails saved in Caches so reconnecting shows them straight away.
 enum ThumbDisk {
     static let directory: URL = {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("thumbs", isDirectory: true)
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        // v2: letterbox bands trimmed. The first version's files kept them; drop those.
+        let old = caches.appendingPathComponent("thumbs", isDirectory: true)
+        DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: old) }
+        let dir = caches.appendingPathComponent("thumbs-v2", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()

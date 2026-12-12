@@ -1,5 +1,9 @@
 import Foundation
 
+/// One queue for cache files written in the background, so writes to the same file land
+/// in the order they were made (an older snapshot never overwrites a newer one).
+let cacheWriteQueue = DispatchQueue(label: "darkslide.cache-writes", qos: .utility)
+
 /// Which files have already been saved to Photos, so reconnecting or transferring
 /// again never creates duplicates. Keyed by camera name + file identity.
 final class TransferLedger: @unchecked Sendable {
@@ -91,7 +95,10 @@ final class RatingCache: @unchecked Sendable {
         dirty = false
         let snapshot = ratings
         lock.unlock()
-        if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: url, options: .atomic) }
+        let url = url
+        cacheWriteQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: url, options: .atomic) }
+        }
     }
 }
 
@@ -106,21 +113,29 @@ enum ObjectCache {
         return dir.appendingPathComponent((safe.isEmpty ? "camera" : safe) + ".json")
     }
 
-    static func load(camera: String) -> [UInt32: CameraObject] {
-        guard let data = try? Data(contentsOf: url(camera: camera)),
-              let list = try? JSONDecoder().decode([CameraObject].self, from: data) else { return [:] }
-        return Dictionary(list.map { ($0.handle, $0) }, uniquingKeysWith: { a, _ in a })
+    /// Read off the main thread, after any save or forget still queued.
+    static func load(camera: String) async -> [UInt32: CameraObject] {
+        let file = url(camera: camera)
+        return await withCheckedContinuation { cont in
+            cacheWriteQueue.async {
+                guard let data = try? Data(contentsOf: file),
+                      let list = try? JSONDecoder().decode([CameraObject].self, from: data) else { return cont.resume(returning: [:]) }
+                cont.resume(returning: Dictionary(list.map { ($0.handle, $0) }, uniquingKeysWith: { a, _ in a }))
+            }
+        }
     }
 
     static func save(_ objects: [UInt32: CameraObject], camera: String) {
         let list = Array(objects.values)
         let file = url(camera: camera)
-        DispatchQueue.global(qos: .utility).async {
+        cacheWriteQueue.async {
             if let data = try? JSONEncoder().encode(list) { try? data.write(to: file, options: .atomic) }
         }
     }
 
+    /// Queued behind any save still pending, so a late save can't bring the memory back.
     static func forget(camera: String) {
-        try? FileManager.default.removeItem(at: url(camera: camera))
+        let file = url(camera: camera)
+        cacheWriteQueue.async { try? FileManager.default.removeItem(at: file) }
     }
 }
