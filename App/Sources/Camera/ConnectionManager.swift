@@ -128,7 +128,9 @@ final class ConnectionManager {
     /// Starts (or restarts) the connect-and-stay-connected loop.
     func connect() {
         guard loop == nil else { return }
-        loop = Task { await runLoop() }
+        loopID &+= 1
+        let id = loopID
+        loop = Task { await runLoop(id: id) }
     }
 
     func disconnect() {
@@ -166,7 +168,10 @@ final class ConnectionManager {
         }
     }
 
-    private func runLoop() async {
+    /// Which loop is current; a cancelled loop that finishes late must not clear a newer one.
+    @ObservationIgnored private var loopID = 0
+
+    private func runLoop(id: Int) async {
         // The camera takes one client at a time: let a session that's still closing
         // (after the app went to the background) finish before opening a new one.
         await closing?.value
@@ -216,6 +221,7 @@ final class ConnectionManager {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
         }
+        guard loopID == id else { return }
         loop = nil
         if case .failed = phase { return }
         if !Task.isCancelled { phase = .idle }
