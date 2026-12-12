@@ -76,12 +76,12 @@ struct PhotoFilter: Codable, Equatable, Sendable {
     var ratingSummary: String {
         if ratings.isEmpty { return "Any rating" }
         let sorted = ratings.sorted()
-        // "3★ and up" when the selection is a contiguous run up to 5.
+        // The pill shows a star icon, so no ★ here. "3 and up" when the selection is a contiguous run up to 5.
         if sorted.last == 5, sorted.count > 1, sorted.first! > 0,
            sorted == Array(sorted.first!...5) {
-            return "\(sorted.first!)★ and up"
+            return "\(sorted.first!) and up"
         }
-        return sorted.map { $0 == 0 ? "Unrated" : "\($0)★" }.joined(separator: ", ")
+        return sorted.map { $0 == 0 ? "Unrated" : "\($0)" }.joined(separator: ", ")
     }
 
     var kindSummary: String {

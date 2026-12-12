@@ -81,9 +81,9 @@ final class PhotoFilterTests: XCTestCase {
         XCTAssertEqual(f.matchesRating(5), true)
         XCTAssertEqual(f.matchesRating(3), false)
         XCTAssertNil(f.matchesRating(nil), "unknown until the header is read")
-        XCTAssertEqual(f.ratingSummary, "4★ and up")
-        XCTAssertEqual(PhotoFilter(ratings: [5], kinds: [], date: .any).ratingSummary, "5★")
-        XCTAssertEqual(PhotoFilter(ratings: [0, 3], kinds: [], date: .any).ratingSummary, "Unrated, 3★")
+        XCTAssertEqual(f.ratingSummary, "4 and up")
+        XCTAssertEqual(PhotoFilter(ratings: [5], kinds: [], date: .any).ratingSummary, "5")
+        XCTAssertEqual(PhotoFilter(ratings: [0, 3], kinds: [], date: .any).ratingSummary, "Unrated, 3")
     }
 
     func testKinds() {

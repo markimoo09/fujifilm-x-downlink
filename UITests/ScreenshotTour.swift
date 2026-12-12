@@ -31,12 +31,11 @@ final class ScreenshotTour: XCTestCase {
         shot(app, "1-pair")
         app.terminate()
 
-        // 2. Connected to the simulator, filtered to 4★ and up.
+        // 2. Connected to the simulator, filtered to 3★ and 5★ (several ratings at once).
         app = launch(["-darkslide.cameraIP", "127.0.0.1", "-darkslide.method", "bluetooth"])
         XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 30))
-        app.buttons.matching(NSPredicate(format: "label CONTAINS 'rating' OR label CONTAINS '★'")).firstMatch.tap()
-        app.buttons["4★ and up"].tap()
-        XCTAssertTrue(app.staticTexts["5 photos"].waitForExistence(timeout: 60))
+        pickRatings(app, [5, 3]) { sleep(1); self.shot(app, "7-filter-menu") }
+        XCTAssertTrue(app.staticTexts["4 photos"].waitForExistence(timeout: 60))
         sleep(6)
         shot(app, "2-connected")
 

@@ -166,36 +166,36 @@ struct FilterBar: View {
 
     private var ratingMenu: some View {
         Menu {
-            Section {
-                Button("Any rating") { library.filter.ratings = [] }
-                Button("5★ only") { library.filter.ratings = [5] }
-                Button("4★ and up") { library.filter.ratings = Set(4...5) }
-                Button("3★ and up") { library.filter.ratings = Set(3...5) }
-            }
-            Section("Choose ratings") {
+            Button("Any rating") { library.filter.ratings = [] }
+            Section("Pick one or more") {
                 ForEach([5, 4, 3, 2, 1, 0], id: \.self) { n in
+                    // Stays open so you can tick several ratings in a row.
                     Toggle(n == 0 ? "Unrated" : String(repeating: "★", count: n), isOn: Binding(
                         get: { library.filter.ratings.contains(n) },
                         set: { on in
                             if on { library.filter.ratings.insert(n) } else { library.filter.ratings.remove(n) }
                         }))
+                    .accessibilityLabel(n == 0 ? "Unrated" : n == 1 ? "1 star" : "\(n) stars")
+                    .menuActionDismissBehavior(.disabled)
                 }
             }
         } label: {
             FilterPill(text: library.filter.ratingSummary, active: !library.filter.ratings.isEmpty, icon: "star.fill")
         }
+        .accessibilityLabel("Rating, \(library.filter.ratingSummary)")
     }
 
     private var typeMenu: some View {
         Menu {
             Button("All files") { library.filter.kinds = [] }
-            Section("Choose types") {
+            Section("Pick one or more") {
                 ForEach(FileKind.filterable) { kind in
                     Toggle(kind.label, isOn: Binding(
                         get: { library.filter.kinds.contains(kind) },
                         set: { on in
                             if on { library.filter.kinds.insert(kind) } else { library.filter.kinds.remove(kind) }
                         }))
+                    .menuActionDismissBehavior(.disabled)
                 }
             }
         } label: {
@@ -222,22 +222,22 @@ struct FilterPill: View {
     var icon: String? = nil
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 5) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(active ? Color(hex: 0xC79A2E) : Theme.tertiary)
             }
             Text(text)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
             Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: 7, weight: .bold))
                 .opacity(0.45)
         }
         .foregroundStyle(active ? Color.black : Theme.text)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
         .background {
             if active { Capsule().fill(Color.white) } else { Capsule().fill(Color.clear).glass(in: Capsule()) }
         }

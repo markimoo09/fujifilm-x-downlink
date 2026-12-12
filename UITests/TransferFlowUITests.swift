@@ -45,8 +45,7 @@ final class TransferFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 30), "never connected")
 
         // 4★ and up, JPEG only (the default type), any date.
-        app.buttons.matching(NSPredicate(format: "label CONTAINS 'rating' OR label CONTAINS '★'")).firstMatch.tap()
-        app.buttons["4★ and up"].tap()
+        pickRatings(app, [4, 5])
 
         // Test card: ratings 0,5,3,4,1,5,2,4,0,5 -> five photos are 4★ or better.
         XCTAssertTrue(app.staticTexts["5 photos"].waitForExistence(timeout: 60), "rating filter result wrong")
@@ -94,4 +93,18 @@ final class TransferFlowUITests: XCTestCase {
             try? app.screenshot().pngRepresentation.write(to: dir.appendingPathComponent("\(name).png"))
         }
     }
+}
+
+/// Picks star ratings in the filter menu. The menu stays open while you tick, so close it after.
+func pickRatings(_ app: XCUIApplication, _ stars: [Int], beforeClosing: (() -> Void)? = nil) {
+    let pill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Rating'")).firstMatch
+    if !pill.label.contains("Any rating") {
+        // Start clean. Picking "Any rating" closes the menu.
+        pill.tap()
+        app.buttons["Any rating"].tap()
+    }
+    pill.tap()
+    for n in stars { app.buttons[n == 1 ? "1 star" : "\(n) stars"].tap() }
+    beforeClosing?()
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
 }
