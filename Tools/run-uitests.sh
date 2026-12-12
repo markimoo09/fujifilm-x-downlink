@@ -2,6 +2,7 @@
 # End-to-end UI test against the vcam camera simulator, including a camera restart
 # mid-session to check that the app reconnects on its own.
 # Usage: Tools/run-uitests.sh <photo-folder> <simulator-udid>
+# Set DERIVED_DATA=<dir> to build somewhere other than the default DerivedData.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CARD="$1"; UDID="$2"
@@ -21,11 +22,11 @@ sleep 2
 WATCHER=$!
 trap 'kill $WATCHER 2>/dev/null' EXIT
 
-BUNDLE=$(grep PRODUCT_BUNDLE_IDENTIFIER "$ROOT/Config/Signing.xcconfig" | sed 's/.*= *//')
+BUNDLE=$(grep '^PRODUCT_BUNDLE_IDENTIFIER' "$ROOT/Config/Signing.xcconfig" | sed 's/.*= *//')
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl privacy "$UDID" grant photos-add "$BUNDLE" 2>/dev/null || true
 
 TEST_RUNNER_DARKSLIDE_VCAM=1 TEST_RUNNER_DARKSLIDE_SIGNAL_DIR="$SIG" \
-xcodebuild -project "$ROOT/Darkslide.xcodeproj" -scheme Darkslide -destination "id=$UDID" \
+xcodebuild -project "$ROOT/Darkslide.xcodeproj" -scheme Darkslide -destination "id=$UDID" ${DERIVED_DATA:+-derivedDataPath "$DERIVED_DATA"} \
   -only-testing:DarkslideUITests test CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "Test Case|error|XCTAssert|\[host\]|TEST (SUCCEEDED|FAILED)"
 echo "Screenshots: $SIG"

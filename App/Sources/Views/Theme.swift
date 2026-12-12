@@ -32,12 +32,19 @@ enum Theme {
 /// Black with a soft graphite light from the top, so the camera looks lit on a stage.
 struct Backdrop: View {
     var body: some View {
+        BackdropFill().ignoresSafeArea()
+    }
+}
+
+/// The backdrop's paint without the layout. Anything that starts at the top of the screen and
+/// spans its width can wear it and match the backdrop exactly (the light is sized in points).
+struct BackdropFill: View {
+    var body: some View {
         ZStack {
             Theme.base
             RadialGradient(colors: [Theme.graphite, Theme.base], center: .init(x: 0.5, y: 0.0), startRadius: 0, endRadius: 560)
                 .opacity(0.9)
         }
-        .ignoresSafeArea()
     }
 }
 
@@ -79,6 +86,44 @@ struct PrimaryButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.9 : 1)
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+    }
+}
+
+/// The compact white capsule that floats over the photos: sized to its label, never a slab.
+struct PillButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(isEnabled ? Color.black : Theme.secondary)
+            .padding(.horizontal, 20)
+            .frame(height: 44)
+            .background {
+                if isEnabled {
+                    Capsule().fill(Color.white)
+                        .shadow(color: .black.opacity(0.5), radius: 18, y: 6)
+                } else {
+                    Capsule().fill(Color.clear).glass(in: Capsule())
+                }
+            }
+            .contentShape(Capsule())
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+            .animation(.smooth(duration: 0.3), value: isEnabled)
+    }
+}
+
+/// Plain grey text, for the small "Cancel" under the loader.
+struct QuietButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(Theme.tertiary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.5 : 1)
     }
 }
 

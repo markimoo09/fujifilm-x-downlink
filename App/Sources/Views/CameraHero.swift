@@ -1,78 +1,73 @@
 import SafariServices
 import SwiftUI
 
-/// The camera, photographed and lit, with its name and connection state underneath.
-/// Disconnected it sits dim and desaturated; when the connection comes up it develops into colour.
+/// The camera on a stage, with its name and the one thing to do next. Shown while there are no
+/// photos on screen: before connecting, while connecting, and when something needs you.
+/// Disconnected it sits dim and desaturated; while it connects it pulses with light.
 struct CameraHero: View {
     @Environment(ConnectionManager.self) private var connection
     @AppStorage("darkslide.preferredModel") private var preferredModel = "x-m5"
-    var compact = false
 
     var body: some View {
-        Group {
-            if compact { row } else { stage }
-        }
-        .animation(.smooth(duration: 0.5), value: connection.phase)
-    }
-
-    /// Connected: one compact row, so the photos get the screen.
-    private var row: some View {
-        HStack(spacing: 16) {
-            CameraPortrait(name: title, lit: connection.phase.isConnected, working: isWorking, width: 104, showsReflection: false)
-                .frame(width: 112, height: 72)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title)
-                    .font(Theme.model(24))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                StatusLine(compact: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 20)
-    }
-
-    /// Not connected: the camera on a stage, with what to do next.
-    private var stage: some View {
         VStack(spacing: 0) {
             if choosingModel {
                 CameraPicker(selection: $preferredModel)
             } else {
                 // Smaller while the Wi-Fi steps are showing, so they fit on screen.
-                CameraPortrait(name: title, lit: connection.phase.isConnected, working: isWorking, width: isJoiningWiFi ? 200 : 290)
+                CameraPortrait(name: title, lit: connection.phase.isConnected, working: connecting,
+                               width: isJoiningWiFi ? 200 : 290)
             }
-            VStack(spacing: 10) {
-                Text(title)
-                    .font(Theme.model(34))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .contentTransition(.opacity)
-                StatusLine()
+            Text(title)
+                .font(Theme.model(34))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .contentTransition(.opacity)
+                .padding(.top, 2)
+            if showsControls {
+                ConnectControls(connecting: connecting)
+                    .frame(minHeight: 60, alignment: .top)   // Connect and the loader take the same room
+                    .padding(.top, 20)
             }
-            .padding(.top, 2)
             NextStepCard()
                 .padding(.top, 24)
         }
         .frame(maxWidth: .infinity)
+        .animation(.smooth(duration: 0.5), value: connection.phase)
+        .animation(.smooth(duration: 0.4), value: connecting)
     }
+
+    private var connecting: Bool { connection.isConnecting }
+
+    /// Pairing has its own card; everything else gets Connect, the loader, or the error.
+    private var showsControls: Bool { connecting || !connection.phase.needsPairing }
 
     /// Before the first pairing we don't know the model yet, so let the user pick it.
     private var choosingModel: Bool {
         connection.savedCamera == nil && connection.cameraName.isEmpty && !connection.phase.isConnected
-            && !isJoiningWiFi && CameraCatalogue.all.contains { $0.image != nil }
+            && !connecting && CameraCatalogue.all.contains { $0.image != nil }
     }
 
-    private var title: String {
-        if connection.phase.isConnected, !connection.cameraName.isEmpty { return connection.cameraName }
-        if let saved = connection.savedCamera?.name { return CameraCatalogue.model(for: saved)?.name ?? saved }
-        if !connection.cameraName.isEmpty { return connection.cameraName }
-        return CameraCatalogue.all.first { $0.id == preferredModel }?.name ?? "Your camera"
-    }
-
-    private var isWorking: Bool { connection.phase.isWorking }
+    private var title: String { connection.modelName(preferred: preferredModel) }
     private var isJoiningWiFi: Bool { if case .joinWiFi = connection.phase { return true } else { return false } }
+}
+
+extension ConnectionManager {
+    /// The model to show: the connected camera, else the paired one, else the one picked before pairing.
+    func modelName(preferred: String) -> String {
+        func tidy(_ name: String) -> String { CameraCatalogue.model(for: name)?.name ?? name }
+        if phase.isConnected, !cameraName.isEmpty { return tidy(cameraName) }
+        if let saved = savedCamera?.name { return tidy(saved) }
+        if !cameraName.isEmpty { return tidy(cameraName) }
+        return CameraCatalogue.all.first { $0.id == preferred }?.name ?? "Your camera"
+    }
+}
+
+extension Log {
+    /// Set while the camera holds the connection until someone presses OK on it; nil otherwise.
+    var cameraAsk: String? {
+        latestStatus.hasPrefix("Press OK") ? "Press OK on the camera to allow access" : nil
+    }
 }
 
 extension ConnectionManager.Phase {
@@ -82,15 +77,174 @@ extension ConnectionManager.Phase {
         default: return false
         }
     }
+
+    /// Pairing, or pairing again: the camera stage has to show, whatever is on the card.
+    var needsPairing: Bool { self == .needsPairing || self == .pairing }
+}
+
+/// Under the camera's name: Connect, the loader while it connects, or what went wrong.
+private struct ConnectControls: View {
+    @Environment(ConnectionManager.self) private var connection
+    let connecting: Bool
+
+    var body: some View {
+        Group {
+            if connecting {
+                let ask = Log.shared.cameraAsk
+                VStack(spacing: 16) {
+                    SweepLoader()
+                        .frame(width: 128)
+                        .accessibilityLabel(status)
+                    // The one thing worth words while it connects: the camera waiting on you.
+                    if let ask {
+                        Text(ask)
+                            .font(.system(size: 14))
+                            .foregroundStyle(Theme.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 40)
+                            .transition(.opacity)
+                    }
+                    Button("Cancel") { connection.disconnectByUser() }
+                        .buttonStyle(QuietButtonStyle())
+                }
+                .animation(.smooth(duration: 0.4), value: ask)
+                .transition(.opacity)
+            } else {
+                switch connection.phase {
+                case .idle:
+                    Button("Connect") { connection.connect() }
+                        .buttonStyle(GlassPillStyle())
+                        .transition(.opacity)
+                case .failed(let why):
+                    VStack(spacing: 16) {
+                        Text(why)
+                            .font(.system(size: 14))
+                            .foregroundStyle(Theme.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 40)
+                        Button("Try again") { connection.connect() }
+                            .buttonStyle(GlassPillStyle())
+                    }
+                    .transition(.opacity)
+                default:
+                    EmptyView()
+                }
+            }
+        }
+    }
+
+    /// What the loader says to VoiceOver.
+    private var status: String {
+        switch connection.phase {
+        case .wakingCamera: return "Waking the camera's Wi-Fi"
+        case .joinWiFi: return "Waiting for the camera's Wi-Fi"
+        case .reconnecting: return "Reconnecting"
+        default: return "Connecting"
+        }
+    }
+}
+
+// MARK: - Loader
+
+/// The connecting loader: a hairline track with a fine point of light sweeping along it.
+/// The light stretches as it speeds up through the middle and fades at both ends, then rests a beat.
+/// With Reduce Motion it stays put and slowly brightens and dims instead.
+struct SweepLoader: View {
+    /// Brightness of the hairline and the light, for smaller placements.
+    var intensity: Double = 1
+    @State private var start = Date()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let period = 1.4
+
+    var body: some View {
+        TimelineView(.animation) { context in
+            let t = context.date.timeIntervalSince(start)
+            Canvas { ctx, size in draw(in: &ctx, size: size, t: t) }
+        }
+        .frame(height: 10)
+        // Both ends dissolve, so the light arrives out of nothing and leaves into nothing.
+        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.24),
+                                     .init(color: .black, location: 0.76), .init(color: .clear, location: 1)],
+                             startPoint: .leading, endPoint: .trailing))
+        .onAppear { start = Date() }
+        .accessibilityElement()
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+
+    private func draw(in ctx: inout GraphicsContext, size: CGSize, t: Double) {
+        let w = size.width, mid = size.height / 2, line: CGFloat = 1.5
+
+        // Track: a faint hairline (the mask fades its ends).
+        let track = Path(roundedRect: CGRect(x: 0, y: mid - line / 2, width: w, height: line), cornerRadius: line / 2)
+        ctx.fill(track, with: .color(.white.opacity(0.14 * intensity)))
+
+        let head: CGFloat, length: CGFloat, alpha: Double
+        if reduceMotion {
+            head = w * 0.7
+            length = w * 0.4
+            alpha = 0.3 + 0.7 * (0.5 - 0.5 * cos(2 * .pi * t / 2.4))
+        } else {
+            let u = (t / Self.period).truncatingRemainder(dividingBy: 1)
+            let active = 0.8
+            guard u < active else { return }   // the rest between sweeps
+            let x = u / active
+            let eased = 0.5 - 0.5 * cos(.pi * x)        // ease in, ease out
+            let speed = sin(.pi * x)                     // fastest in the middle
+            length = w * (0.14 + 0.30 * speed)
+            head = eased * (w + length * 0.5)
+            alpha = 1
+        }
+
+        // The light: a tail that brightens to a white head, over a soft glow.
+        let rect = CGRect(x: head - length, y: mid - line / 2, width: length, height: line)
+        var glow = ctx
+        glow.addFilter(.blur(radius: 3.5))
+        glow.opacity = alpha * 0.9 * intensity
+        glow.fill(Path(ellipseIn: CGRect(x: head - length * 0.55, y: mid - 2.5, width: length * 0.6, height: 5)),
+                  with: .color(.white))
+        ctx.opacity = alpha * intensity
+        ctx.fill(Path(roundedRect: rect, cornerRadius: line / 2), with: .linearGradient(
+            Gradient(colors: [.white.opacity(0), .white.opacity(0.75), .white]),
+            startPoint: CGPoint(x: rect.minX, y: mid), endPoint: CGPoint(x: rect.maxX, y: mid)))
+    }
+}
+
+/// The camera's pulse while it connects: a quick swell of light, a slow settle, then rest.
+enum CameraPulse {
+    static let period = SweepLoader.period * 2
+
+    /// 0…1 at `t` seconds since connecting started.
+    static func swell(_ t: Double, reduceMotion: Bool) -> Double {
+        if reduceMotion { return 0.5 - 0.5 * cos(2 * .pi * max(t, 0) / period) }
+        let t = t - 0.35            // let the loader show first
+        guard t > 0 else { return 0 }
+        let u = (t / period).truncatingRemainder(dividingBy: 1)
+        if u < 0.2 { let x = u / 0.2; return 1 - pow(1 - x, 3) }
+        if u < 0.78 { let x = (u - 0.2) / 0.58; return 0.5 + 0.5 * cos(.pi * x) }
+        return 0
+    }
+
+    /// 0…1 while the ring of light spreads across the floor, nil between pulses.
+    static func ripple(_ t: Double, reduceMotion: Bool) -> Double? {
+        let t = t - 0.35
+        guard !reduceMotion, t > 0 else { return nil }
+        let u = (t / period).truncatingRemainder(dividingBy: 1)
+        return u < 0.7 ? u / 0.7 : nil
+    }
 }
 
 struct Spotlight: View {
     let width: CGFloat
     var lit = true
+    /// Extra light during a pulse, 0…1.
+    var boost: Double = 0
 
     var body: some View {
         Circle()
-            .fill(Color.white.opacity(lit ? 0.11 : 0.05))
+            .fill(Color.white.opacity((lit ? 0.11 : 0.05) + 0.05 * boost))
             .frame(width: width * 1.15, height: width * 1.15)
             .blur(radius: width * 0.22)
             .allowsHitTesting(false)
@@ -130,6 +284,8 @@ struct CameraPicker: View {
 }
 
 /// Product shot on a stage: soft spotlight, contact shadow and a faint floor reflection.
+/// While `working`, it pulses every few seconds: light swells from behind the body, a ring
+/// spreads across the floor, and the camera lifts and warms for a moment before settling.
 struct CameraPortrait: View {
     let name: String
     var lit: Bool
@@ -138,15 +294,31 @@ struct CameraPortrait: View {
     var showsReflection = true
     var showsSpotlight = true
 
-    @State private var breathe = false
+    @State private var since = Date()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let image = CameraCatalogue.image(for: name)
         let height = image.map { width * $0.size.height / max($0.size.width, 1) } ?? width * 0.62
 
+        TimelineView(.animation(paused: !working)) { context in
+            let t = context.date.timeIntervalSince(since)
+            let swell = working ? CameraPulse.swell(t, reduceMotion: reduceMotion) : 0
+            let ripple = working ? CameraPulse.ripple(t, reduceMotion: reduceMotion) : nil
+            portrait(image, height: height, swell: swell, ripple: ripple)
+        }
+        .frame(width: width * 1.2)
+        .animation(.easeInOut(duration: 1.4), value: lit)
+        .animation(.easeOut(duration: 0.6), value: working)
+        .onAppear { since = Date() }
+        .onChange(of: working) { _, now in if now { since = Date() } }
+        .accessibilityHidden(true)
+    }
+
+    private func portrait(_ image: UIImage?, height: CGFloat, swell: Double, ripple: Double?) -> some View {
         VStack(spacing: 0) {
             ZStack(alignment: .bottom) {
+                if working { PulseLight(width: width, height: height, swell: swell, ripple: ripple) }
                 // Contact shadow
                 Ellipse()
                     .fill(Color.black.opacity(0.85))
@@ -154,6 +326,7 @@ struct CameraPortrait: View {
                     .blur(radius: 10)
                     .offset(y: 6)
                 shot(image, height: height)
+                    .scaleEffect(reduceMotion ? 1 : 1 + 0.02 * swell, anchor: .bottom)
             }
             if showsReflection, image != nil {
                 shot(image, height: height)
@@ -167,17 +340,10 @@ struct CameraPortrait: View {
         }
         .background {
             // Spotlight: a soft pool of light that doesn't take up layout space.
-            if showsSpotlight { Spotlight(width: width, lit: lit).offset(y: -height * 0.05) }
+            if showsSpotlight { Spotlight(width: width, lit: lit, boost: swell).offset(y: -height * 0.05) }
         }
-        .frame(width: width * 1.2)
-        .saturation(lit ? 1 : 0)
-        .brightness(lit ? 0 : -0.18)
-        .opacity(working && breathe ? 0.6 : 1)
-        .animation(.easeInOut(duration: 1.4), value: lit)
-        .animation(working && !reduceMotion ? .easeInOut(duration: 1.1).repeatForever() : .easeOut(duration: 0.3), value: breathe)
-        .onAppear { breathe = working }
-        .onChange(of: working) { _, now in breathe = now }
-        .accessibilityHidden(true)
+        .saturation(lit ? 1 : 0.3 * swell)
+        .brightness(lit ? 0 : -0.18 + 0.1 * swell)
     }
 
     @ViewBuilder
@@ -197,79 +363,41 @@ struct CameraPortrait: View {
     }
 }
 
-/// "● Connected, 11 photos on the card", with the one action that makes sense right now.
-struct StatusLine: View {
-    @Environment(ConnectionManager.self) private var connection
-    @Environment(CameraLibrary.self) private var library
-    var compact = false
+/// The light of one pulse: a bloom behind the camera and a ring spreading across the floor,
+/// passing behind the body so the camera stands in it.
+private struct PulseLight: View {
+    let width: CGFloat
+    let height: CGFloat
+    let swell: Double
+    let ripple: Double?
 
     var body: some View {
-        if compact {
-            HStack(spacing: 6) {
-                StatusDot(phase: connection.phase)
-                    .padding(.leading, -3)
-                Text(text)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
-                    .contentTransition(.opacity)
+        ZStack(alignment: .bottom) {
+            Ellipse()
+                .fill(RadialGradient(colors: [.white.opacity(0.55), .white.opacity(0)],
+                                     center: .center, startRadius: 0, endRadius: width * 0.5))
+                .frame(width: width * 1.05, height: height * 1.15)
+                .scaleEffect(0.86 + 0.18 * swell)
+                .blur(radius: 18)
+                .opacity(0.5 * swell)
+                .offset(y: -height * 0.12)
+            if let r = ripple {
+                let eased = 1 - pow(1 - r, 2.2)
+                let ringWidth = width * (0.62 + 0.5 * eased)
+                // Fades in as it leaves the body and out as it spreads, softening as it goes.
+                Ellipse()
+                    .strokeBorder(Color.white.opacity(0.36 * min(1, r / 0.18) * pow(1 - r, 1.5)), lineWidth: 1)
+                    .frame(width: ringWidth, height: ringWidth * 0.15)
+                    .blur(radius: 1 + 1.6 * r)
+                    .offset(y: ringWidth * 0.075 - 4)
             }
-        } else {
-            full
         }
-    }
-
-    private var full: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 8) {
-                StatusDot(phase: connection.phase)
-                Text(text)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .contentTransition(.opacity)
-            }
-            .padding(.horizontal, 24)
-            action
-        }
-    }
-
-    private var text: String {
-        switch connection.phase {
-        case .idle: return "Not connected"
-        case .needsPairing: return "Not paired yet"
-        case .pairing: return connection.pairingStep ?? "Looking for your camera"
-        case .wakingCamera: return "Waking the camera's Wi-Fi"
-        case .joinWiFi: return "Waiting for the camera's Wi-Fi"
-        case .connecting:
-            let s = Log.shared.latestStatus
-            return s.isEmpty ? "Connecting" : s
-        case .connected:
-            let n = library.totalOnCard
-            return n > 0 ? "Connected, \(n) files on the card" : "Connected"
-        case .reconnecting(let attempt, _): return attempt > 1 ? "Reconnecting, attempt \(attempt)" : "Reconnecting"
-        case .failed(let why): return why
-        }
-    }
-
-    @ViewBuilder private var action: some View {
-        switch connection.phase {
-        case .idle:
-            Button("Connect") { connection.connect() }.buttonStyle(GlassPillStyle())
-        case .failed:
-            Button("Try again") { connection.connect() }.buttonStyle(GlassPillStyle())
-        case .wakingCamera, .connecting, .reconnecting, .joinWiFi:
-            Button("Stop") { connection.disconnect() }
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Theme.tertiary)
-                .buttonStyle(.plain)
-        default:
-            EmptyView()
-        }
+        .frame(width: width, height: height, alignment: .bottom)
+        .allowsHitTesting(false)
     }
 }
 
+/// A small dot for the connection state, used where there's room for nothing more.
 struct StatusDot: View {
     let phase: ConnectionManager.Phase
     @State private var pulse = false
@@ -352,12 +480,18 @@ struct NextStepCard: View {
                         "Tap Pair. When a code shows on both, tap Pair on this iPhone and press OK on the camera within 30 seconds.",
                     ])
                     if connection.phase == .pairing {
-                        HStack(spacing: 10) {
-                            ProgressView().tint(.white)
-                            Text(connection.pairingStep ?? "Searching nearby").font(.system(size: 15)).foregroundStyle(Theme.secondary)
+                        VStack(spacing: 12) {
+                            SweepLoader()
+                                .frame(width: 112)
+                                .accessibilityLabel("Pairing")
+                            Text(connection.pairingStep ?? "Searching nearby")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Theme.secondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, 12)
                     } else {
                         Button("Pair") { connection.pair() }
                             .buttonStyle(PrimaryButtonStyle())

@@ -4,44 +4,181 @@ struct TransferView: View {
     @Environment(ConnectionManager.self) private var connection
     @Environment(CameraLibrary.self) private var library
     @Environment(TransferQueue.self) private var queue
+    @AppStorage("darkslide.preferredModel") private var preferredModel = "x-m5"
     @State private var showingDateRange = false
     @State private var lightbox: LightboxTarget?
+    @State private var dismissedSummary: String?
     @Namespace private var zoom
 
-    private var showsLibrary: Bool { connection.phase.isConnected || !library.items.isEmpty }
+    /// The photos stay up while connected and while there's a listing, so a dropped link or a trip
+    /// to the background reconnects quietly underneath them. Disconnecting empties the listing,
+    /// which brings back the camera; so does having to pair again.
+    private var showsLibrary: Bool {
+        guard !connection.phase.needsPairing else { return false }
+        // Joining the camera's Wi-Fi needs you; its network and password are on the camera stage.
+        if case .joinWiFi = connection.phase { return false }
+        return connection.phase.isConnected || !library.items.isEmpty
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                CameraHero(compact: showsLibrary)
-                    .padding(.top, showsLibrary ? 0 : 30)
-
-                if showsLibrary {
-                    LibrarySection(showingDateRange: $showingDateRange, zoom: zoom) { item in
-                        lightbox = LightboxTarget(id: item.id)
-                    }
-                    .padding(.top, 28)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
+        ZStack {
+            if showsLibrary {
+                libraryScreen.transition(.opacity)
+            } else {
+                stage.transition(.opacity)
             }
-            .padding(.bottom, 150)
-            .animation(.smooth(duration: 0.5), value: showsLibrary)
         }
-        .scrollIndicators(.hidden)
         .background(Backdrop())
-        .refreshable { library.rescan() }
-        .safeAreaInset(edge: .bottom) {
-            if showsLibrary || queue.isRunning { TransferDock().transition(.move(edge: .bottom).combined(with: .opacity)) }
-        }
+        .animation(.smooth(duration: 0.5), value: showsLibrary)
         .sheet(isPresented: $showingDateRange) { DateRangeSheet() }
         .fullScreenCover(item: $lightbox) { target in
             Lightbox(items: library.matching, selection: target.id)
                 .zoomTransition(sourceID: target.id, in: zoom)
         }
+        .onChange(of: queue.isRunning) { _, running in
+            // What made it to Photos leaves the selection; failures stay picked for another go.
+            if !running { library.deselect(queue.entries.filter { $0.state == .done }.map(\.item)) }
+        }
+        .onChange(of: queue.lastSummary) { _, summary in
+            // A transfer stopped by Disconnect doesn't greet you with its summary next time.
+            if !showsLibrary { dismissedSummary = summary }
+        }
+        .sensoryFeedback(.success, trigger: queue.lastSummary) { _, new in new != nil && showsLibrary }
+    }
+
+    /// The camera, centred in the space between the status bar and the tab bar (a little above
+    /// centre, where the eye expects it); taller steps like pairing simply scroll.
+    private var stage: some View {
+        GeometryReader { geo in
+            ScrollView {
+                CameraHero()
+                    .padding(.top, 12)
+                    .padding(.bottom, 44)
+                    .frame(minHeight: geo.size.height)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    private var libraryScreen: some View {
+        ScrollView {
+            LibrarySection(showingDateRange: $showingDateRange, zoom: zoom) { item in
+                lightbox = LightboxTarget(id: item.id)
+            }
+            .padding(.top, 4)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .refreshable { library.rescan() }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            LibraryTopBar(title: connection.modelName(preferred: preferredModel), link: link,
+                          transferRunning: queue.isRunning,
+                          disconnect: disconnect,
+                          reconnect: { connection.connect() })
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            TransferDock(dismissedSummary: $dismissedSummary)
+        }
+    }
+
+    private var link: LibraryTopBar.Link {
+        if connection.phase.isConnected { return .live }
+        return connection.isConnecting ? .reconnecting : .offline
+    }
+
+    /// Ends the session on purpose: stops a running transfer, keeps the app from reconnecting
+    /// until Connect is tapped, and empties the listing so the camera stage shows.
+    private func disconnect() {
+        if queue.isRunning { queue.cancel() }
+        dismissedSummary = queue.lastSummary
+        connection.disconnectByUser()
+        library.reset()
     }
 }
 
 struct LightboxTarget: Identifiable { let id: UInt32 }
+
+// MARK: - Top bar
+
+/// Back (which disconnects, after asking) and the camera's name. Pinned; the photos scroll up
+/// into a soft fade. While the link is being restored a light sweeps under the name.
+private struct LibraryTopBar: View {
+    enum Link { case live, reconnecting, offline }
+
+    let title: String
+    let link: Link
+    let transferRunning: Bool
+    let disconnect: () -> Void
+    let reconnect: () -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        ZStack {
+            Text(title)
+                .font(Theme.model(17))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .overlay(alignment: .bottom) {
+                    if link == .reconnecting {
+                        SweepLoader(intensity: 0.9)
+                            .offset(y: 9)
+                            .accessibilityLabel("Reconnecting")
+                            .transition(.opacity)
+                    }
+                }
+                .padding(.horizontal, 110)
+            HStack {
+                Button { confirming = true } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 40, height: 40)
+                        .glass(in: Circle(), interactive: true)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back")
+                .accessibilityHint("Disconnects from the camera")
+                .confirmationDialog("Disconnect from \(title)?", isPresented: $confirming, titleVisibility: .visible) {
+                    Button("Disconnect", role: .destructive, action: disconnect)
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(transferRunning
+                         ? "The transfer will stop. Photos already saved stay in Photos."
+                         : "Darkslide won't reconnect until you tap Connect.")
+                }
+                Spacer()
+                if link == .offline {
+                    Button("Reconnect", action: reconnect)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .glass(in: Capsule(), interactive: true)
+                        .buttonStyle(.plain)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .padding(.horizontal, 20)   // the button lines up with the filters below
+        .padding(.top, 2)
+        .padding(.bottom, 8)
+        .animation(.smooth(duration: 0.3), value: link)
+        .background(alignment: .top) {
+            // The backdrop itself, fading out just below the bar: invisible at rest, and
+            // photos scrolling up dissolve into it instead of running under the name.
+            BackdropFill()
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                             .init(color: .black, location: 0.74),
+                                             .init(color: .clear, location: 1)],
+                                     startPoint: .top, endPoint: .bottom))
+                .padding(.bottom, -26)
+                .ignoresSafeArea(edges: .top)
+                .allowsHitTesting(false)
+        }
+    }
+}
 
 // MARK: - Library
 
@@ -50,18 +187,36 @@ private struct LibrarySection: View {
     let zoom: Namespace.ID
     let open: (CameraItem) -> Void
     @Environment(CameraLibrary.self) private var library
+    @Environment(ConnectionManager.self) private var connection
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             FilterBar(showingDateRange: $showingDateRange)
                 .padding(.top, 4)
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 Header()
-                if Notes.isVisible(library) { Notes() }
+                if let error {
+                    Text(error)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.alert.opacity(0.85))
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if connection.isConnecting, let ask = Log.shared.cameraAsk {
+                    Text(ask)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.secondary)
+                }
             }
             .padding(.horizontal, 20)
             PhotoGrid(zoom: zoom, open: open)
         }
+    }
+
+    /// Something real went wrong: reading the card, or the connection gave up (say, Bluetooth
+    /// is off) while the photos are still up with Reconnect in the bar.
+    private var error: String? {
+        if case .failed(let why) = connection.phase, !connection.isConnecting { return why }
+        return library.lastError
     }
 }
 
@@ -80,12 +235,10 @@ private struct Header: View {
                 .animation(.snappy, value: n)
                 .lineLimit(1)
             if let progress {
-                HStack(spacing: 5) {
-                    ProgressView().controlSize(.mini).tint(Theme.tertiary)
-                    Text(progress).lineLimit(1)
-                }
-                .foregroundStyle(Theme.tertiary)
-                .transition(.opacity)
+                Text(progress)
+                    .lineLimit(1)
+                    .foregroundStyle(Theme.tertiary)
+                    .transition(.opacity)
             }
             Spacer(minLength: 8)
             if n > 0 {
@@ -116,33 +269,10 @@ private struct Header: View {
     private var progress: String? {
         if library.isScanning {
             let p = library.scanProgress
-            return p.total > 0 ? "\(p.done) of \(p.total)" : "Reading card"
+            return p.total > 0 ? "Reading \(p.done) of \(p.total)" : "Reading card"
         }
         if library.checkingRatings > 0 { return "Checking ratings" }
         return nil
-    }
-}
-
-private struct Notes: View {
-    @Environment(CameraLibrary.self) private var library
-
-    static func isVisible(_ library: CameraLibrary) -> Bool {
-        (library.stoppedEarly && !library.isScanning)
-            || library.lastError != nil
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if library.stoppedEarly && !library.isScanning {
-                Button("Older photos weren't checked. Look further back") { library.scanFurther() }
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Theme.text)
-                    .buttonStyle(.plain)
-            }
-            if let error = library.lastError {
-                Text(error).font(.system(size: 13)).foregroundStyle(Theme.alert)
-            }
-        }
     }
 }
 
@@ -512,80 +642,81 @@ struct PhotoCell: View {
 
 // MARK: - Dock
 
-/// The one big action, floating over the photos. While a transfer runs the button itself fills up.
+/// Floats centred just above the tab bar, and only when there's something to do: a compact
+/// white "Transfer 3" once photos are picked, a progress capsule of the same size while they go.
 struct TransferDock: View {
     @Environment(ConnectionManager.self) private var connection
     @Environment(CameraLibrary.self) private var library
     @Environment(TransferQueue.self) private var queue
-    @State private var dismissedSummary: String?
+    @Binding var dismissedSummary: String?
 
     var body: some View {
-        VStack(spacing: 12) {
-            if queue.isRunning && !connection.phase.isConnected {
-                Text("The camera dropped out. Reconnecting, then carrying on.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .glass(in: Capsule())
-                    .transition(.opacity)
-            }
-            if !queue.isRunning, let summary = queue.lastSummary, summary != dismissedSummary {
+        let count = library.toTransfer.count
+        let summary = queue.isRunning ? nil : queue.lastSummary.flatMap { $0 == dismissedSummary ? nil : $0 }
+        VStack(spacing: 10) {
+            if let summary {
                 CompletionCard(summary: summary) { withAnimation(.smooth) { dismissedSummary = summary } }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if queue.isRunning { running } else { idle }
+            if queue.isRunning {
+                running
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+            } else if count > 0 {
+                transferButton(count)
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+            }
         }
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
-        .padding(.top, 20)
-        .padding(.bottom, 6)
-        .background {
-            LinearGradient(stops: [.init(color: .black.opacity(0), location: 0),
-                                   .init(color: .black.opacity(0.85), location: 0.45),
-                                   .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
-                .padding(.top, -30)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-        }
+        .padding(.bottom, 10)
         .animation(.smooth(duration: 0.35), value: queue.isRunning)
-        .animation(.smooth(duration: 0.35), value: queue.lastSummary)
-        .onChange(of: queue.isRunning) { _, running in
-            // What made it to Photos leaves the selection; failures stay picked for another go.
-            if !running { library.deselect(queue.entries.filter { $0.state == .done }.map(\.item)) }
-        }
-        .sensoryFeedback(.success, trigger: queue.lastSummary) { _, new in new != nil }
+        .animation(.smooth(duration: 0.35), value: count > 0)
+        .animation(.smooth(duration: 0.35), value: summary)
     }
 
-    private var idle: some View {
-        let count = library.toTransfer.count
-        return Button { queue.start(library.toTransfer) } label: {
-            Text(count == 0 ? "Select photos to transfer" : "Transfer \(count) to Photos")
-                .contentTransition(.numericText(value: Double(count)))
+    private func transferButton(_ count: Int) -> some View {
+        Button { queue.start(library.toTransfer) } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 13, weight: .bold))
+                Text("Transfer \(count)")
+                    .contentTransition(.numericText(value: Double(count)))
+            }
         }
-        .buttonStyle(PrimaryButtonStyle())
-        .disabled(count == 0 || !connection.phase.isConnected)
+        .buttonStyle(PillButtonStyle())
+        .disabled(!connection.phase.isConnected)
         .animation(.snappy, value: count)
+        .accessibilityLabel("Transfer \(count) to Photos")
     }
 
     private var running: some View {
-        HStack(spacing: 10) {
-            ProgressCapsule(progress: queue.overallProgress,
-                            title: queue.statusText.isEmpty ? "Starting" : queue.statusText)
+        HStack(spacing: 8) {
+            ProgressPill(progress: queue.overallProgress, title: runningTitle)
             Button { queue.cancel() } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(Theme.text)
-                    .frame(width: 56, height: 56)
+                    .frame(width: 44, height: 44)
                     .glass(in: Circle(), interactive: true)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Stop transfer")
         }
     }
+
+    /// "3 of 12", or what's holding it up.
+    private var runningTitle: String {
+        if !connection.phase.isConnected { return "Reconnecting" }
+        let total = queue.entries.count
+        guard total > 0 else { return "Starting" }
+        let reached = queue.entries.filter { $0.state != .waiting }.count
+        return "\(max(reached, 1)) of \(total)"
+    }
 }
 
-/// Glass capsule that fills with white as the transfer progresses; the label inverts where the fill passes under it.
-private struct ProgressCapsule: View {
+/// Glass capsule that fills with white as the transfer goes; the label inverts where the fill passes under it.
+private struct ProgressPill: View {
     let progress: Double
     let title: String
 
@@ -604,18 +735,26 @@ private struct ProgressCapsule: View {
             }
             .animation(.easeOut(duration: 0.35), value: progress)
         }
-        .frame(height: 56)
+        .frame(width: 196, height: 44)
         .clipShape(Capsule())
+        .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Transferring, \(title)")
+        .accessibilityValue("\(Int(progress * 100)) percent")
     }
 
     private var label: some View {
         HStack {
-            Text(title).lineLimit(1)
-            Spacer(minLength: 12)
-            Text("\(Int(progress * 100))%").font(Theme.figure(15))
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .lineLimit(1)
+                .contentTransition(.numericText())
+            Spacer(minLength: 8)
+            Text("\(Int(progress * 100))%")
+                .font(Theme.figure(12, weight: .semibold))
+                .contentTransition(.numericText())
         }
-        .font(.system(size: 16, weight: .semibold))
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 18)
     }
 }
 
@@ -629,7 +768,7 @@ private struct CompletionCard: View {
 
     var body: some View {
         let done = Array(queue.entries.filter { $0.state == .done }.suffix(3).map(\.item))
-        HStack(spacing: 16) {
+        HStack(spacing: 14) {
             if !done.isEmpty {
                 ZStack {
                     ForEach(Array(done.enumerated()), id: \.element.id) { i, item in
@@ -640,40 +779,44 @@ private struct CompletionCard: View {
                                 Theme.raised
                             }
                         }
-                        .frame(width: 40, height: 40)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(.white.opacity(0.9), lineWidth: 1.5))
+                        .frame(width: 32, height: 32)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(.white.opacity(0.9), lineWidth: 1.25))
                         .rotationEffect(.degrees(Double(i - (done.count - 1)) * 9 + 4), anchor: .bottom)
                         .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
                     }
                 }
-                .frame(width: 52, height: 48)
+                .frame(width: 42, height: 38)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(summary)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Open Photos") {
                     if let url = URL(string: "photos-redirect://") { openURL(url) }
                 }
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.secondary)
                 .buttonStyle(.plain)
             }
             Spacer(minLength: 0)
             Button(action: dismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(Theme.tertiary)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .glass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 360)
+        .glass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
     }
 }
 

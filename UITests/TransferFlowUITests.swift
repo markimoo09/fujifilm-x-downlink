@@ -51,8 +51,8 @@ final class TransferFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["5 photos"].waitForExistence(timeout: 60), "rating filter result wrong")
         attachScreenshot(app, "filtered")
 
-        // Nothing is picked until you pick it.
-        XCTAssertTrue(app.buttons["Select photos to transfer"].exists, "photos were selected without asking")
+        // Nothing is picked until you pick it, and with nothing picked there's no Transfer button.
+        XCTAssertFalse(transferPill(app).exists, "photos were selected without asking")
         let selectAll = app.buttons["Select all"]
         XCTAssertTrue(selectAll.waitForExistence(timeout: 10))
         selectAll.tap()
@@ -78,8 +78,40 @@ final class TransferFlowUITests: XCTestCase {
         attachScreenshot(app, "transferred")
 
         // What was sent is dropped from the selection, so doing it again can't create duplicates by accident.
-        XCTAssertTrue(app.buttons["Select photos to transfer"].waitForExistence(timeout: 10), "transferred photos stayed selected")
-        XCTAssertTrue(app.staticTexts["5 photos"].exists, "selection count didn't clear after the transfer")
+        XCTAssertTrue(app.staticTexts["5 photos"].waitForExistence(timeout: 10), "selection count didn't clear after the transfer")
+        XCTAssertFalse(transferPill(app).exists, "transferred photos stayed selected")
+
+        // Back asks first, then disconnects for good: the connect screen shows and stays.
+        app.buttons["Back"].tap()
+        let disconnect = app.buttons["Disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5), "no confirmation before disconnecting")
+        disconnect.tap()
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10), "didn't land on the connect screen")
+        sleep(4)
+        XCTAssertTrue(connect.exists, "reconnected by itself after Disconnect")
+        XCTAssertFalse(app.staticTexts["5 photos"].exists, "the photos stayed up after Disconnect")
+
+        // Connect: the loader, then either the photos again or, as vcam does after a goodbye,
+        // the camera holding the door until OK is pressed on it, which has to be said on screen.
+        // Cancel there goes back to Connect.
+        connect.tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5) || app.staticTexts["5 photos"].exists,
+                      "no loader after Connect")
+        let photos = app.staticTexts["5 photos"]
+        let ask = app.staticTexts["Press OK on the camera to allow access"]
+        let deadline = Date().addingTimeInterval(60)
+        while !photos.exists && !ask.exists && Date() < deadline { usleep(300_000) }
+        XCTAssertTrue(photos.exists || ask.exists, "Connect neither brought the photos back nor said what the camera wants")
+        if ask.exists {
+            app.buttons["Cancel"].tap()
+            XCTAssertTrue(connect.waitForExistence(timeout: 10), "Cancel didn't go back to Connect")
+        }
+    }
+
+    /// The compact "Transfer N" capsule, which only shows once something is picked.
+    private func transferPill(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Transfer ' AND label ENDSWITH 'to Photos'")).firstMatch
     }
 
     /// The Photos permission prompt is shown by SpringBoard, outside the app.
