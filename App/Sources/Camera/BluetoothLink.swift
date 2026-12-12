@@ -390,6 +390,7 @@ final class BluetoothLink: NSObject {
 
     private func discoverEverything() async throws {
         guard let p = peripheral else { throw BTError.disconnected }
+        servicesLeft = 0
         p.discoverServices(nil)
         let t = token()
         scheduleTimeout(20) { [weak self] in
@@ -534,8 +535,10 @@ extension BluetoothLink: CBPeripheralDelegate {
             guard peripheral === self.peripheral else { return }
             let services = peripheral.services ?? []
             if let error { discoveryWaiter?.cont.resume(throwing: BluetoothLink.translate(error)); discoveryWaiter = nil; return }
-            servicesLeft = services.count
-            if services.isEmpty { discoveryWaiter?.cont.resume(); discoveryWaiter = nil }
+            // Add, not set: a second round (after the camera updates its services) must
+            // finish too before discovery counts as done.
+            servicesLeft += services.count
+            if servicesLeft <= 0 { servicesLeft = 0; discoveryWaiter?.cont.resume(); discoveryWaiter = nil }
             for s in services { peripheral.discoverCharacteristics(nil, for: s) }
         }
     }
@@ -546,6 +549,7 @@ extension BluetoothLink: CBPeripheralDelegate {
             for c in service.characteristics ?? [] { characteristics[c.uuid] = c }
             servicesLeft -= 1
             if servicesLeft <= 0 {
+                servicesLeft = 0
                 Log.shared.verbose("Discovered \(characteristics.count) Bluetooth characteristics")
                 discoveryWaiter?.cont.resume(); discoveryWaiter = nil
             }
@@ -554,11 +558,14 @@ extension BluetoothLink: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
         MainActor.assumeIsolated {
-            // The camera changed its GATT table (firmware update, mode change). Cached
-            // characteristics are stale; rebuild the link on the next attempt.
+            // The camera rearranges its services right after connecting (the X-M5 does this
+            // at the start of pairing). Not a failure: forget the stale characteristics and
+            // read the services again. A discovery in progress simply finishes afterwards.
             guard peripheral === self.peripheral else { return }
-            Log.shared.info("Camera changed its Bluetooth services; reconnecting")
-            reset(hard: false)
+            Log.shared.verbose("Camera updated its Bluetooth services; reading them again")
+            let stale = Set(invalidatedServices.flatMap { $0.characteristics ?? [] }.map(\.uuid))
+            for uuid in stale { characteristics[uuid] = nil }
+            peripheral.discoverServices(nil)
         }
     }
 
