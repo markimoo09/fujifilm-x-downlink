@@ -56,6 +56,9 @@ final class ConnectionManager {
     private var loop: Task<Void, Never>?
     private var keepAlive: Task<Void, Never>?
     private var lostSignal: CheckedContinuation<Void, Never>?
+    /// Set when the camera's Wi-Fi is up but it won't talk: ask it over Bluetooth to
+    /// start Wi-Fi again instead of retrying a camera that has stopped listening.
+    private var rewakeWiFi = false
 
     static let defaultCameraIP = "192.168.0.1"
 
@@ -161,17 +164,26 @@ final class ConnectionManager {
                 Log.shared.info("Reconnecting…")
             } catch is CancellationError {
                 break
+            } catch let e as BluetoothLink.BTError where e.isPermanent {
+                // Retrying can't fix these; say what to do.
+                Log.shared.error("Can't connect: \(e.localizedDescription)")
+                phase = .failed(e.localizedDescription)
+                break
             } catch {
                 if Task.isCancelled { break }
                 attempt += 1
                 let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 Log.shared.error("Connect attempt \(attempt) failed: \(reason)")
+                if error is CameraError, method == .bluetooth { rewakeWiFi = true }
                 // Give up only if we never got in and it keeps failing; after a successful
                 // connection we keep trying (the camera may just be asleep).
                 if !everConnected && attempt >= 6 {
-                    phase = .failed(reason)
+                    phase = .failed(reason + " If it keeps happening, turn the camera's Bluetooth off and on, then tap Try again.")
                     break
                 }
+                // Every third failure, start Bluetooth over completely: the in-app version
+                // of turning the iPhone's Bluetooth off and on.
+                if method == .bluetooth, attempt % 3 == 0 { bluetooth.reset(hard: true) }
                 phase = .reconnecting(attempt: attempt, reason: reason)
                 let delay = min(Double(attempt), 5.0)
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -187,9 +199,10 @@ final class ConnectionManager {
         if !isSimulatorTarget {
             if method == .bluetooth {
                 guard let saved = savedCamera else { phase = .needsPairing; throw CancellationError() }
-                if !CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP) {
+                if rewakeWiFi || !CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP) {
                     phase = .wakingCamera
                     let creds = try await bluetooth.wakeWiFi(for: saved)
+                    rewakeWiFi = false
                     savedCamera = SavedCameraStore.load() ?? saved
                     if !(await CameraWiFi.tryAutoJoin(ssid: creds.ssid, password: creds.password)) {
                         phase = .joinWiFi(ssid: creds.ssid, password: creds.password)
@@ -273,6 +286,34 @@ final class ConnectionManager {
     }
 
     // MARK: App lifecycle
+
+    /// Leaving the app: say goodbye to the camera properly. A camera left with a session
+    /// that was never closed can refuse new ones until its Bluetooth or power is cycled.
+    ///
+    /// Only a live session is closed. Bluetooth and any setup in progress are left alone,
+    /// because joining the camera's Wi-Fi by hand means leaving for the Settings app, and
+    /// the camera may switch its Wi-Fi off if Bluetooth goes. Skipped while a transfer
+    /// runs, so it can keep going for as long as iOS allows.
+    func appDidEnterBackground(transferRunning: Bool) {
+        guard !transferRunning, phase == .connected, session != nil else { return }
+        Log.shared.info("App in background: closing the camera session")
+        let app = UIApplication.shared
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = app.beginBackgroundTask(withName: "Close camera session") {
+            app.endBackgroundTask(task); task = .invalid
+        }
+        let closing = session
+        session = nil
+        disconnect()
+        Task {
+            if let closing {
+                CameraSession.requestCancel()
+                await closing.close(graceful: true)
+                CameraSession.clearCancel()
+            }
+            if task != .invalid { app.endBackgroundTask(task) }
+        }
+    }
 
     func appDidBecomeActive() {
         if session == nil, loop == nil, phase != .needsPairing, phase != .pairing {

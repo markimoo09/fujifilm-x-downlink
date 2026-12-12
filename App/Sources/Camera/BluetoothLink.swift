@@ -39,10 +39,19 @@ enum SavedCameraStore {
 ///
 /// This is a Swift port of libfuji's bluetooth.c (itself derived from furble), using
 /// the same GATT services and the same order of operations.
+///
+/// Reliability rules (the official app gets these wrong, which is why people end up
+/// toggling Bluetooth on the phone and camera):
+/// - The link only counts as usable once it is connected, discovered and handshaken.
+///   Any failure tears the whole link down, so the next try starts clean instead of
+///   writing to a half-dead connection forever.
+/// - Every timeout belongs to one specific wait. A late timer can't fail a newer wait.
+/// - `reset(hard: true)` throws away the Bluetooth manager and every cached peripheral,
+///   the nearest an app can get to turning the phone's Bluetooth off and on.
 @MainActor
 final class BluetoothLink: NSObject {
     enum BTError: LocalizedError {
-        case off, unauthorized, unsupported, timeout(String), notFound, disconnected, missing(String), rejected(String)
+        case off, unauthorized, unsupported, timeout(String), notFound, disconnected, missing(String), rejected(String), forgotten
 
         var errorDescription: String? {
             switch self {
@@ -50,10 +59,19 @@ final class BluetoothLink: NSObject {
             case .unauthorized: return "Darkslide isn't allowed to use Bluetooth. Turn it on in Settings → Darkslide."
             case .unsupported: return "This iPhone doesn't support Bluetooth LE."
             case .timeout(let what): return "Timed out \(what)."
-            case .notFound: return "Couldn't find the camera. Make sure it's on and in pairing mode."
+            case .notFound: return "Couldn't find the camera over Bluetooth. Make sure it's on and its Bluetooth is on."
             case .disconnected: return "The camera's Bluetooth disconnected."
             case .missing(let what): return "The camera didn't offer \(what)."
             case .rejected(let why): return why
+            case .forgotten: return "The camera no longer recognises this iPhone. In iPhone Settings → Bluetooth, forget the camera, then pair again here."
+            }
+        }
+
+        /// Retrying won't help; the person has to do something.
+        var isPermanent: Bool {
+            switch self {
+            case .forgotten, .unauthorized, .unsupported, .rejected: return true
+            default: return false
             }
         }
     }
@@ -101,108 +119,173 @@ final class BluetoothLink: NSObject {
 
     private static let fujifilmCompanyID: [UInt8] = [0xD8, 0x04]
 
+    /// A pending wait plus the token its timeout must match.
+    private struct Waiter<T> {
+        let token: Int
+        let cont: CheckedContinuation<T, Error>
+    }
+
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var characteristics: [CBUUID: CBCharacteristic] = [:]
 
+    private var nextToken = 0
     private var stateWaiters: [CheckedContinuation<Void, Error>] = []
-    private var scanWaiter: CheckedContinuation<(CBPeripheral, Data), Error>?
-    private var requireToken = false
-    private var connectWaiter: CheckedContinuation<Void, Error>?
-    private var discoveryWaiter: CheckedContinuation<Void, Error>?
+    private var scanWaiter: Waiter<(CBPeripheral, Data)>?
+    private var scanMatch: ((CBPeripheral, Data) -> Bool)?
+    private var connectWaiter: Waiter<Void>?
+    private var discoveryWaiter: Waiter<Void>?
     private var servicesLeft = 0
-    private var readWaiters: [CBUUID: CheckedContinuation<Data, Error>] = [:]
-    private var writeWaiters: [CBUUID: CheckedContinuation<Void, Error>] = [:]
-    private var notifyWaiters: [CBUUID: CheckedContinuation<Data, Error>] = [:]
+    private var readWaiters: [CBUUID: Waiter<Data>] = [:]
+    private var writeWaiters: [CBUUID: Waiter<Void>] = [:]
 
     var clientName = "Darkslide"
     /// Called when the camera's Bluetooth link drops.
     var onDisconnect: (() -> Void)?
 
-    private(set) var isConnected = false
+    /// Connected, discovered and handshaken: safe to ask for Wi-Fi.
+    private(set) var isReady = false
 
     override init() {
         super.init()
+        makeCentral()
+    }
+
+    private func makeCentral() {
         central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionShowPowerAlertKey: true])
     }
+
+    private func token() -> Int { nextToken += 1; return nextToken }
 
     // MARK: Public flow
 
     /// First-time pairing. The camera must be in "Pairing Registration" mode.
     func pair() async throws -> SavedCamera {
-        try await waitUntilPoweredOn()
-        let (found, mfg) = try await scan(requireToken: true, timeout: 45)
-        Log.shared.info("Found camera over Bluetooth: \(found.name ?? "unnamed")")
-        let token = mfg.count >= 7 ? mfg.subdata(in: 3..<7) : nil
-        try await connect(found, timeout: 20)
-        try await discoverEverything()
+        do {
+            try await waitUntilPoweredOn()
+            let (found, mfg) = try await scan(timeout: 45) { _, mfg in
+                if mfg.count < 7 { Log.shared.verbose("Saw a Fujifilm camera that isn't in pairing mode"); return false }
+                return true
+            }
+            Log.shared.info("Found camera over Bluetooth: \(found.name ?? "unnamed")")
+            let token = mfg.count >= 7 ? mfg.subdata(in: 3..<7) : nil
+            try await connect(found, timeout: 20)
+            try await discoverEverything()
 
-        let secure = characteristics[UUIDs.pairToken] == nil
-        if secure {
-            try await secureHandshake()
-        } else {
-            guard let token else { throw BTError.rejected("The camera isn't in pairing mode. On the camera, start Pairing Registration and try again.") }
-            try await legacyHandshake(token: token)
+            let secure = characteristics[UUIDs.pairToken] == nil
+            if secure {
+                try await secureHandshake()
+            } else {
+                guard let token else { throw BTError.rejected("The camera isn't in pairing mode. On the camera, start Pairing Registration and try again.") }
+                try await legacyHandshake(token: token)
+            }
+
+            let creds = try await readWiFiCredentials()
+            let name = (try? await readString(UUIDs.deviceName)) ?? found.name ?? "Fujifilm camera"
+            subscribeAll(secure: secure)
+            isReady = true
+
+            let saved = SavedCamera(peripheralID: found.identifier, name: name, token: token, ssid: creds.ssid, password: creds.password, securePairing: secure)
+            SavedCameraStore.save(saved)
+            Log.shared.info("Paired with \(name)")
+            return saved
+        } catch {
+            reset(hard: false)
+            throw error
         }
-
-        let creds = try await readWiFiCredentials()
-        let name = (try? await readString(UUIDs.deviceName)) ?? found.name ?? "Fujifilm camera"
-        await subscribeAll(secure: secure)
-
-        let saved = SavedCamera(peripheralID: found.identifier, name: name, token: token, ssid: creds.ssid, password: creds.password, securePairing: secure)
-        SavedCameraStore.save(saved)
-        Log.shared.info("Paired with \(name)")
-        return saved
     }
 
     /// Reconnects to an already-paired camera (if needed) and asks it to start Wi-Fi.
-    /// Returns the network to join.
+    /// Returns the network to join. On any failure the link is torn down.
     func wakeWiFi(for saved: SavedCamera) async throws -> WiFiCredentials {
-        try await waitUntilPoweredOn()
-        if !isConnected {
-            guard let p = central.retrievePeripherals(withIdentifiers: [saved.peripheralID]).first else {
-                throw BTError.notFound
+        do {
+            try await waitUntilPoweredOn()
+            if !isReady { try await openLink(to: saved) }
+
+            let creds = (try? await readWiFiCredentials()) ?? WiFiCredentials(ssid: saved.ssid ?? "", password: saved.password)
+            if creds.ssid != saved.ssid || creds.password != saved.password {
+                var updated = saved
+                updated.ssid = creds.ssid
+                updated.password = creds.password
+                SavedCameraStore.save(updated)
             }
-            Log.shared.info("Connecting to \(saved.name) over Bluetooth…")
-            try await connect(p, timeout: 30)
-            try await discoverEverything()
-            if saved.securePairing {
-                try await secureHandshake()
-            } else if let token = saved.token {
-                try await legacyHandshake(token: token)
+
+            Log.shared.info("Asking the camera to turn on Wi-Fi…")
+            // X App releases the shutter first, probably in case it got stuck.
+            try? await write(UUIDs.shutter, Data([0x01, 0x00]))
+            try? await write(UUIDs.shutter, Data([0x00, 0x00]))
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            try await write(UUIDs.wifiTrigger, Data([0x04, 0x00]))
+
+            // The camera reports 01 on NOT9 once its access point is up.
+            var ready = false
+            for _ in 0..<10 {
+                if let v = try? await read(UUIDs.wifiReady, timeout: 3), v.first == 0x01 { ready = true; break }
+                try await Task.sleep(nanoseconds: 500_000_000)
             }
-            await subscribeAll(secure: saved.securePairing)
+            if !ready {
+                Log.shared.info("Camera didn't confirm Wi-Fi yet; trying to connect anyway.")
+            }
+            return creds
+        } catch {
+            reset(hard: false)
+            throw error
         }
-
-        let creds = (try? await readWiFiCredentials()) ?? WiFiCredentials(ssid: saved.ssid ?? "", password: saved.password)
-        if creds.ssid != saved.ssid || creds.password != saved.password {
-            var updated = saved
-            updated.ssid = creds.ssid
-            updated.password = creds.password
-            SavedCameraStore.save(updated)
-        }
-
-        Log.shared.info("Asking the camera to turn on Wi-Fi…")
-        // X App releases the shutter first, probably in case it got stuck.
-        try? await write(UUIDs.shutter, Data([0x01, 0x00]))
-        try? await write(UUIDs.shutter, Data([0x00, 0x00]))
-        try await Task.sleep(nanoseconds: 1_000_000_000)
-        try await write(UUIDs.wifiTrigger, Data([0x04, 0x00]))
-
-        // The camera reports 01 on NOT9 once its access point is up.
-        var ready = false
-        for _ in 0..<10 {
-            if let v = try? await read(UUIDs.wifiReady), v.first == 0x01 { ready = true; break }
-            try await Task.sleep(nanoseconds: 500_000_000)
-        }
-        if !ready {
-            Log.shared.info("Camera didn't confirm Wi-Fi yet; trying to connect anyway.")
-        }
-        return creds
     }
 
-    func disconnect() {
+    /// Drops the link. `hard` also replaces the Bluetooth manager, discarding every
+    /// cached peripheral and any connection iOS is still trying to make.
+    func reset(hard: Bool) {
         if let p = peripheral { central.cancelPeripheralConnection(p) }
+        peripheral?.delegate = nil
+        peripheral = nil
+        characteristics.removeAll()
+        isReady = false
+        failEverything(BTError.disconnected)
+        if hard {
+            Log.shared.info("Restarting Bluetooth")
+            central.stopScan()
+            central.delegate = nil
+            stateWaiters.forEach { $0.resume(throwing: BTError.disconnected) }
+            stateWaiters.removeAll()
+            makeCentral()
+        }
+    }
+
+    func disconnect() { reset(hard: false) }
+
+    // MARK: Link setup
+
+    private func openLink(to saved: SavedCamera) async throws {
+        Log.shared.info("Connecting to \(saved.name) over Bluetooth…")
+        // Fastest path: the peripheral iOS already knows.
+        var connected = false
+        if let known = central.retrievePeripherals(withIdentifiers: [saved.peripheralID]).first {
+            do {
+                try await connect(known, timeout: 12)
+                connected = true
+            } catch let e as BTError where e.isPermanent {
+                throw e
+            } catch {
+                Log.shared.info("Direct Bluetooth connect failed (\(error.localizedDescription)); scanning instead")
+            }
+        }
+        // Otherwise find it by its advertisement. Also covers a camera whose Bluetooth
+        // identity changed, matched by name.
+        if !connected {
+            let (found, _) = try await scan(timeout: 20) { p, _ in
+                p.identifier == saved.peripheralID || (p.name != nil && p.name == saved.name)
+            }
+            try await connect(found, timeout: 15)
+        }
+        try await discoverEverything()
+        if saved.securePairing {
+            try await secureHandshake()
+        } else if let token = saved.token {
+            try await legacyHandshake(token: token)
+        }
+        subscribeAll(secure: saved.securePairing)
+        isReady = true
     }
 
     // MARK: Handshakes
@@ -210,6 +293,8 @@ final class BluetoothLink: NSObject {
     private func legacyHandshake(token: Data) async throws {
         do {
             try await write(UUIDs.pairToken, token)
+        } catch let e as BTError where e.isPermanent {
+            throw e
         } catch {
             throw BTError.rejected("The camera rejected this iPhone. Pair again from the camera's Pairing Registration menu.")
         }
@@ -234,7 +319,7 @@ final class BluetoothLink: NSObject {
         return WiFiCredentials(ssid: ssid, password: (password?.isEmpty ?? true) ? nil : password)
     }
 
-    private func subscribeAll(secure: Bool) async {
+    private func subscribeAll(secure: Bool) {
         let list = secure ? UUIDs.secureSubscriptions : UUIDs.legacySubscriptions
         for uuid in list {
             guard let c = characteristics[uuid], let p = peripheral,
@@ -264,53 +349,69 @@ final class BluetoothLink: NSObject {
         }
     }
 
-    private func scan(requireToken: Bool, timeout: TimeInterval) async throws -> (CBPeripheral, Data) {
-        self.requireToken = requireToken
+    private func scan(timeout: TimeInterval, match: @escaping (CBPeripheral, Data) -> Bool) async throws -> (CBPeripheral, Data) {
+        if let old = scanWaiter { scanWaiter = nil; old.cont.resume(throwing: BTError.timeout("superseded scan")) }
+        scanMatch = match
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         Log.shared.info("Looking for the camera over Bluetooth…")
+        let t = token()
         scheduleTimeout(timeout) { [weak self] in
-            guard let self, let w = self.scanWaiter else { return }
+            guard let self, let w = self.scanWaiter, w.token == t else { return }
             self.scanWaiter = nil
             self.central.stopScan()
-            w.resume(throwing: BTError.notFound)
+            w.cont.resume(throwing: BTError.notFound)
         }
-        return try await withCheckedThrowingContinuation { scanWaiter = $0 }
+        return try await withCheckedThrowingContinuation { scanWaiter = Waiter(token: t, cont: $0) }
     }
 
     private func connect(_ p: CBPeripheral, timeout: TimeInterval) async throws {
+        if let old = peripheral, old !== p { central.cancelPeripheralConnection(old) }
+        // After a reset the old link may still be closing. Let it finish, or its late
+        // "disconnected" would land on this new attempt.
+        for _ in 0..<20 where p.state == .disconnecting {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
         peripheral = p
         p.delegate = self
         characteristics.removeAll()
+        isReady = false
+        if let old = connectWaiter { connectWaiter = nil; old.cont.resume(throwing: BTError.timeout("superseded connect")) }
         central.connect(p)
+        let t = token()
         scheduleTimeout(timeout) { [weak self] in
-            guard let self, let w = self.connectWaiter else { return }
+            guard let self, let w = self.connectWaiter, w.token == t else { return }
             self.connectWaiter = nil
+            // Without this iOS keeps trying in the background and the next attempt
+            // collides with it.
             self.central.cancelPeripheralConnection(p)
-            w.resume(throwing: BTError.timeout("connecting over Bluetooth (is the camera on?)"))
+            w.cont.resume(throwing: BTError.timeout("connecting over Bluetooth (is the camera on?)"))
         }
-        try await withCheckedThrowingContinuation { connectWaiter = $0 }
+        try await withCheckedThrowingContinuation { connectWaiter = Waiter(token: t, cont: $0) }
     }
 
     private func discoverEverything() async throws {
         guard let p = peripheral else { throw BTError.disconnected }
         p.discoverServices(nil)
+        let t = token()
         scheduleTimeout(20) { [weak self] in
-            guard let self, let w = self.discoveryWaiter else { return }
+            guard let self, let w = self.discoveryWaiter, w.token == t else { return }
             self.discoveryWaiter = nil
-            w.resume(throwing: BTError.timeout("reading the camera's Bluetooth services"))
+            w.cont.resume(throwing: BTError.timeout("reading the camera's Bluetooth services"))
         }
-        try await withCheckedThrowingContinuation { discoveryWaiter = $0 }
+        try await withCheckedThrowingContinuation { discoveryWaiter = Waiter(token: t, cont: $0) }
     }
 
     private func read(_ uuid: CBUUID, timeout: TimeInterval = 10) async throws -> Data {
         guard let p = peripheral, let c = characteristics[uuid] else { throw BTError.missing(uuid.uuidString) }
-        if let old = readWaiters.removeValue(forKey: uuid) { old.resume(throwing: BTError.timeout("superseded read")) }
+        if let old = readWaiters.removeValue(forKey: uuid) { old.cont.resume(throwing: BTError.timeout("superseded read")) }
         p.readValue(for: c)
+        let t = token()
         scheduleTimeout(timeout) { [weak self] in
-            guard let self, let w = self.readWaiters.removeValue(forKey: uuid) else { return }
-            w.resume(throwing: BTError.timeout("reading from the camera"))
+            guard let self, let w = self.readWaiters[uuid], w.token == t else { return }
+            self.readWaiters[uuid] = nil
+            w.cont.resume(throwing: BTError.timeout("reading from the camera"))
         }
-        return try await withCheckedThrowingContinuation { readWaiters[uuid] = $0 }
+        return try await withCheckedThrowingContinuation { readWaiters[uuid] = Waiter(token: t, cont: $0) }
     }
 
     private func readString(_ uuid: CBUUID) async throws -> String {
@@ -325,13 +426,15 @@ final class BluetoothLink: NSObject {
             p.writeValue(value, for: c, type: .withoutResponse)
             return
         }
-        if let old = writeWaiters.removeValue(forKey: uuid) { old.resume(throwing: BTError.timeout("superseded write")) }
+        if let old = writeWaiters.removeValue(forKey: uuid) { old.cont.resume(throwing: BTError.timeout("superseded write")) }
         p.writeValue(value, for: c, type: .withResponse)
+        let t = token()
         scheduleTimeout(10) { [weak self] in
-            guard let self, let w = self.writeWaiters.removeValue(forKey: uuid) else { return }
-            w.resume(throwing: BTError.timeout("writing to the camera"))
+            guard let self, let w = self.writeWaiters[uuid], w.token == t else { return }
+            self.writeWaiters[uuid] = nil
+            w.cont.resume(throwing: BTError.timeout("writing to the camera"))
         }
-        try await withCheckedThrowingContinuation { writeWaiters[uuid] = $0 }
+        try await withCheckedThrowingContinuation { writeWaiters[uuid] = Waiter(token: t, cont: $0) }
     }
 
     private func scheduleTimeout(_ seconds: TimeInterval, _ body: @escaping @MainActor () -> Void) {
@@ -339,30 +442,45 @@ final class BluetoothLink: NSObject {
     }
 
     private func failEverything(_ error: Error) {
-        connectWaiter?.resume(throwing: error); connectWaiter = nil
-        discoveryWaiter?.resume(throwing: error); discoveryWaiter = nil
-        for (_, w) in readWaiters { w.resume(throwing: error) }
-        readWaiters.removeAll()
-        for (_, w) in writeWaiters { w.resume(throwing: error) }
-        writeWaiters.removeAll()
-        for (_, w) in notifyWaiters { w.resume(throwing: error) }
-        notifyWaiters.removeAll()
+        if let w = scanWaiter { scanWaiter = nil; central.stopScan(); w.cont.resume(throwing: error) }
+        connectWaiter?.cont.resume(throwing: error); connectWaiter = nil
+        discoveryWaiter?.cont.resume(throwing: error); discoveryWaiter = nil
+        let reads = readWaiters.values; readWaiters.removeAll()
+        reads.forEach { $0.cont.resume(throwing: error) }
+        let writes = writeWaiters.values; writeWaiters.removeAll()
+        writes.forEach { $0.cont.resume(throwing: error) }
+    }
+
+    /// Turns the one CoreBluetooth error that needs the person's help into a clear message.
+    fileprivate static func translate(_ error: Error?) -> Error {
+        guard let error else { return BTError.disconnected }
+        if let cb = error as? CBError, cb.code == .peerRemovedPairingInformation { return BTError.forgotten }
+        return error
     }
 }
 
 extension BluetoothLink: CBCentralManagerDelegate {
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
         MainActor.assumeIsolated {
+            guard central === self.central else { return }
             let waiters = stateWaiters
             switch central.state {
             case .poweredOn:
                 stateWaiters.removeAll()
                 waiters.forEach { $0.resume() }
-            case .poweredOff, .unauthorized, .unsupported:
-                stateWaiters.removeAll()
+            case .poweredOff, .unauthorized, .unsupported, .resetting:
+                // Every CBPeripheral is invalid after this; start from scratch next time.
                 let err: BTError = central.state == .unauthorized ? .unauthorized : central.state == .unsupported ? .unsupported : .off
-                waiters.forEach { $0.resume(throwing: err) }
-                if central.state == .poweredOff { isConnected = false; failEverything(err) }
+                if central.state != .resetting {
+                    stateWaiters.removeAll()
+                    waiters.forEach { $0.resume(throwing: err) }
+                }
+                let wasReady = isReady || peripheral != nil
+                peripheral = nil
+                characteristics.removeAll()
+                isReady = false
+                failEverything(err)
+                if wasReady { onDisconnect?() }
             default: break
             }
         }
@@ -370,40 +488,43 @@ extension BluetoothLink: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
         MainActor.assumeIsolated {
-            guard let mfg = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
+            guard central === self.central,
+                  let mfg = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
                   mfg.count >= 2, Array(mfg.prefix(2)) == BluetoothLink.fujifilmCompanyID else { return }
-            if requireToken && mfg.count < 7 {
-                Log.shared.verbose("Saw a Fujifilm camera that isn't in pairing mode (\(peripheral.name ?? "?"))")
-                return
-            }
-            guard let w = scanWaiter else { return }
+            guard let w = scanWaiter, scanMatch?(peripheral, mfg) ?? true else { return }
             scanWaiter = nil
             central.stopScan()
-            w.resume(returning: (peripheral, mfg))
+            w.cont.resume(returning: (peripheral, mfg))
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         MainActor.assumeIsolated {
-            isConnected = true
+            guard central === self.central, peripheral === self.peripheral else { return }
             Log.shared.verbose("Bluetooth connected")
-            connectWaiter?.resume(); connectWaiter = nil
+            connectWaiter?.cont.resume(); connectWaiter = nil
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         MainActor.assumeIsolated {
-            isConnected = false
-            connectWaiter?.resume(throwing: error ?? BTError.disconnected); connectWaiter = nil
+            guard central === self.central, peripheral === self.peripheral else { return }
+            Log.shared.verbose("Bluetooth connect failed \(error.map { "(\($0.localizedDescription))" } ?? "")")
+            isReady = false
+            connectWaiter?.cont.resume(throwing: BluetoothLink.translate(error)); connectWaiter = nil
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         MainActor.assumeIsolated {
-            isConnected = false
+            guard central === self.central, peripheral === self.peripheral else { return }
             Log.shared.verbose("Bluetooth disconnected \(error.map { "(\($0.localizedDescription))" } ?? "")")
-            failEverything(BTError.disconnected)
-            onDisconnect?()
+            let wasReady = isReady
+            isReady = false
+            characteristics.removeAll()
+            self.peripheral = nil
+            failEverything(BluetoothLink.translate(error))
+            if wasReady { onDisconnect?() }
         }
     }
 }
@@ -411,43 +532,55 @@ extension BluetoothLink: CBCentralManagerDelegate {
 extension BluetoothLink: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         MainActor.assumeIsolated {
+            guard peripheral === self.peripheral else { return }
             let services = peripheral.services ?? []
-            if let error { discoveryWaiter?.resume(throwing: error); discoveryWaiter = nil; return }
+            if let error { discoveryWaiter?.cont.resume(throwing: BluetoothLink.translate(error)); discoveryWaiter = nil; return }
             servicesLeft = services.count
-            if services.isEmpty { discoveryWaiter?.resume(); discoveryWaiter = nil }
+            if services.isEmpty { discoveryWaiter?.cont.resume(); discoveryWaiter = nil }
             for s in services { peripheral.discoverCharacteristics(nil, for: s) }
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         MainActor.assumeIsolated {
+            guard peripheral === self.peripheral else { return }
             for c in service.characteristics ?? [] { characteristics[c.uuid] = c }
             servicesLeft -= 1
             if servicesLeft <= 0 {
                 Log.shared.verbose("Discovered \(characteristics.count) Bluetooth characteristics")
-                discoveryWaiter?.resume(); discoveryWaiter = nil
+                discoveryWaiter?.cont.resume(); discoveryWaiter = nil
             }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        MainActor.assumeIsolated {
+            // The camera changed its GATT table (firmware update, mode change). Cached
+            // characteristics are stale; rebuild the link on the next attempt.
+            guard peripheral === self.peripheral else { return }
+            Log.shared.info("Camera changed its Bluetooth services; reconnecting")
+            reset(hard: false)
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         MainActor.assumeIsolated {
+            guard peripheral === self.peripheral else { return }
             let uuid = characteristic.uuid
             if let w = readWaiters.removeValue(forKey: uuid) {
-                if let error { w.resume(throwing: error) } else { w.resume(returning: characteristic.value ?? Data()) }
+                if let error { w.cont.resume(throwing: BluetoothLink.translate(error)) } else { w.cont.resume(returning: characteristic.value ?? Data()) }
                 return
             }
             // Unsolicited: a notification or indication.
             if uuid == UUIDs.timeRequest { sendTime() }
-            if let w = notifyWaiters.removeValue(forKey: uuid) { w.resume(returning: characteristic.value ?? Data()) }
             Log.shared.verbose("Camera BT notify \(uuid.uuidString.prefix(8)): \(characteristic.value?.map { String(format: "%02x", $0) }.joined() ?? "")")
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         MainActor.assumeIsolated {
-            guard let w = writeWaiters.removeValue(forKey: characteristic.uuid) else { return }
-            if let error { w.resume(throwing: error) } else { w.resume() }
+            guard peripheral === self.peripheral, let w = writeWaiters.removeValue(forKey: characteristic.uuid) else { return }
+            if let error { w.cont.resume(throwing: BluetoothLink.translate(error)) } else { w.cont.resume() }
         }
     }
 }
