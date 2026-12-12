@@ -12,6 +12,8 @@ enum RatingReader {
         /// 0 = unrated, 1...5 stars. nil if the header had no rating anywhere.
         var rating: Int?
         var captureDate: Date?
+        /// EXIF orientation, 1...8 (1 = upright). nil if the header didn't say.
+        var orientation: Int?
     }
 
     enum Outcome: Equatable {
@@ -30,6 +32,7 @@ enum RatingReader {
         var exifRating: Int?
         var makerRating: Int?
         var date: Date?
+        var orientation: Int?
 
         var i = 2
         var reachedImageData = false
@@ -51,6 +54,7 @@ enum RatingReader {
                     exifRating = exif.rating ?? exifRating
                     makerRating = exif.makerRating ?? makerRating
                     date = exif.date ?? date
+                    orientation = exif.orientation ?? orientation
                 } else if seg.starts(with: Array("http://ns.adobe.com/xap/1.0/\0".utf8)) {
                     xmpRating = parseXMPRating(seg) ?? xmpRating
                 }
@@ -64,7 +68,7 @@ enum RatingReader {
         }
 
         let rating = (xmpRating ?? exifRating ?? makerRating).map { min(max($0, 0), 5) }
-        return .done(Result(rating: rating, captureDate: date))
+        return .done(Result(rating: rating, captureDate: date, orientation: orientation))
     }
 
     // MARK: XMP
@@ -85,7 +89,7 @@ enum RatingReader {
 
     // MARK: EXIF / TIFF
 
-    struct TIFFResult { var rating: Int?; var makerRating: Int?; var date: Date? }
+    struct TIFFResult { var rating: Int?; var makerRating: Int?; var date: Date?; var orientation: Int? }
 
     static func parseTIFF(_ t: [UInt8]) -> TIFFResult {
         var out = TIFFResult()
@@ -99,6 +103,8 @@ enum RatingReader {
         r.forEachEntry(ifd: Int(ifd0)) { tag, type, count, valueOffset in
             switch tag {
             case 0x4746: out.rating = r.intValue(type: type, count: count, at: valueOffset)
+            case 0x0112:
+                if let o = r.intValue(type: type, count: count, at: valueOffset), (1...8).contains(o) { out.orientation = o }
             case 0x8769: exifIFD = r.intValue(type: type, count: count, at: valueOffset)
             default: break
             }

@@ -4,6 +4,7 @@
 // libpict log functions). They live here and forward to a single Swift log sink.
 
 #include <setjmp.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -25,6 +26,9 @@ struct ds_session {
     // libpict hit ptp_panic mid-call: its state (and its recursive mutex) can't be
     // trusted any more. Every later call fails as "connection lost" so the app reconnects.
     int poisoned;
+    // Newer bodies only answer GetThumb and GetPartialObject for the picture whose
+    // GetObjectInfo came last; otherwise they stay silent. -1 = unknown.
+    int64_t info_handle;
 };
 
 // libpict calls ptp_panic (noreturn) when the camera sends something it can't parse.
@@ -49,7 +53,12 @@ static atomic_int g_cancel = 0;
 // The app only ever has one live session, so the hook writes here.
 static ds_session *_Atomic g_current = NULL;
 
-void ds_install_callbacks(ds_log_fn log) { atomic_store(&g_log, log); }
+void ds_install_callbacks(ds_log_fn log) {
+    atomic_store(&g_log, log);
+    // Writing to a socket the camera has reset raises SIGPIPE, which silently kills the
+    // app (no crash report). Ignore it; the write then fails with EPIPE and we reconnect.
+    signal(SIGPIPE, SIG_IGN);
+}
 void ds_set_cancel(int cancel) { atomic_store(&g_cancel, cancel); }
 void ds_free(void *p) { free(p); }
 
@@ -148,6 +157,7 @@ static ds_session *open_impl(const char *ip, int port, int mode, const char *cli
     int rc;
     ds_session *s = calloc(1, sizeof(*s));
     if (s == NULL) { *out_rc = DS_ERR_RUNTIME; return NULL; }
+    s->info_handle = -1;
     atomic_store(&g_current, s);
 
     struct PtpRuntime *r = fuji_ptp_new(PTP_IP_USB);
@@ -266,6 +276,7 @@ static int ds_get_object_info_impl(ds_session *s, uint32_t handle, ds_object_inf
     ptp_mutex_lock(s->r);
     int rc = ptp_get_object_info(s->r, handle, &oi);
     ptp_mutex_unlock(s->r);
+    s->info_handle = rc ? -1 : (int64_t)handle;
     if (rc) return rc;
     memset(out, 0, sizeof(*out));
     out->handle = handle;
@@ -281,6 +292,12 @@ static int ds_read_partial_impl(ds_session *s, uint32_t handle, uint32_t offset,
     if (s == NULL) return DS_ERR_NO_SESSION;
     *out_len = 0;
     ptp_mutex_lock(s->r);
+    if (s->info_handle != (int64_t)handle) {
+        struct PtpObjectInfo oi;
+        int irc = ptp_get_object_info(s->r, (int)handle, &oi);
+        if (irc) { s->info_handle = -1; ptp_mutex_unlock(s->r); return irc; }
+        s->info_handle = handle;
+    }
     int rc = ptp_get_partial_object(s->r, handle, offset, length);
     if (rc == 0) {
         uint32_t n = ptp_get_payload_length(s->r);
@@ -299,6 +316,7 @@ static int ds_get_thumbnail_impl(ds_session *s, uint32_t handle, uint8_t **out, 
     unsigned int offset = 0, length = 0;
     ptp_mutex_lock(s->r);
     int rc = fuji_get_thumb(s->r, (int)handle, &offset, &length);
+    s->info_handle = -1; // fuji_get_thumb's own info call isn't always made
     if (rc == 0 && length > 0) {
         uint8_t *buf = malloc(length);
         if (buf == NULL) {
@@ -329,11 +347,13 @@ static int ds_download_impl(ds_session *s, uint32_t handle, int full_size, ds_ch
     if (s == NULL) return DS_ERR_NO_SESSION;
     s->r->priv->compress_images_for_smartphone = full_size ? 0 : 1;
     struct download_ctx d = { .fn = fn, .ctx = ctx };
+    s->info_handle = -1;
     return fuji_download_file(s->r, (int)handle, download_adapter, &d);
 }
 
 static int ds_poll_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
+    s->info_handle = -1;
     return fuji_get_events(s->r);
 }
 
