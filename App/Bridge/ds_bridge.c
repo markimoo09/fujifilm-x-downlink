@@ -1,0 +1,322 @@
+// Glue between the vendored libfuji/libpict C code and the Swift app.
+//
+// libfuji expects the "frontend" to implement a handful of hooks (app.h and the
+// libpict log functions). They live here and forward to a single Swift log sink.
+
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <libpict.h>
+#include "fuji.h"
+#include "fujiptp.h"
+#include "ds_bridge.h"
+
+// Defined in fuji.c but not declared in fuji.h.
+void fuji_ptp_close(struct PtpRuntime *r);
+int fuji_capture(struct PtpRuntime *r);
+
+struct ds_session {
+    struct PtpRuntime *r;
+    char camera_name[64];
+};
+
+static _Atomic(ds_log_fn) g_log = NULL;
+static atomic_int g_cancel = 0;
+// libfuji reports the camera name through a global hook, not per session.
+// The app only ever has one live session, so the hook writes here.
+static ds_session *_Atomic g_current = NULL;
+
+void ds_install_callbacks(ds_log_fn log) { atomic_store(&g_log, log); }
+void ds_set_cancel(int cancel) { atomic_store(&g_cancel, cancel); }
+void ds_free(void *p) { free(p); }
+
+static void emit(int level, const char *fmt, va_list args) {
+    ds_log_fn log = atomic_load(&g_log);
+    if (log == NULL) return;
+    char buf[1024];
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    // libfuji messages often end in '\n'; the Swift side adds its own line breaks.
+    size_t n = strlen(buf);
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
+    if (n == 0) return;
+    log(level, buf);
+}
+
+static void emitf(int level, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    emit(level, fmt, args);
+    va_end(args);
+}
+
+// ---- Hooks required by libpict ------------------------------------------------
+
+void ptp_verbose_log(struct PtpRuntime *r, const char *fmt, ...) {
+    (void)r;
+    va_list args;
+    va_start(args, fmt);
+    emit(DS_LOG_VERBOSE, fmt, args);
+    va_end(args);
+}
+
+void ptp_error_log(struct PtpRuntime *r, const char *fmt, ...) {
+    (void)r;
+    va_list args;
+    va_start(args, fmt);
+    emit(DS_LOG_ERROR, fmt, args);
+    va_end(args);
+}
+
+__attribute__((noreturn)) void ptp_panic(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    emit(DS_LOG_ERROR, fmt, args);
+    va_end(args);
+    abort();
+}
+
+// ---- Hooks required by libfuji (app.h) ----------------------------------------
+
+void plat_dbg(char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    emit(DS_LOG_VERBOSE, fmt, args);
+    va_end(args);
+}
+
+void app_print(struct PtpRuntime *r, char *fmt, ...) {
+    (void)r;
+    va_list args;
+    va_start(args, fmt);
+    emit(DS_LOG_INFO, fmt, args);
+    va_end(args);
+}
+
+void app_send_cam_name(struct PtpRuntime *r, const char *name) {
+    (void)r;
+    ds_session *s = atomic_load(&g_current);
+    if (s != NULL && name != NULL) {
+        strncpy(s->camera_name, name, sizeof(s->camera_name) - 1);
+        s->camera_name[sizeof(s->camera_name) - 1] = '\0';
+    }
+    emitf(DS_LOG_VERBOSE, "Camera name: %s", name ? name : "(null)");
+}
+
+void app_update_storage_info(struct PtpRuntime *r) { (void)r; }
+void app_report_download_speed(struct PtpRuntime *r, long time, size_t size) { (void)r; (void)time; (void)size; }
+int app_check_thread_cancel(struct PtpRuntime *r) { (void)r; return atomic_load(&g_cancel); }
+int plat_update_object_info(struct PtpRuntime *r, int handle, const struct PtpObjectInfo *oi) { (void)r; (void)handle; (void)oi; return 0; }
+int app_ptp_download_file(struct PtpRuntime *r, struct PtpObjectInfo *oi, int object_id, unsigned int max_chunk_size, int index) {
+    (void)r; (void)oi; (void)object_id; (void)max_chunk_size; (void)index;
+    return 0;
+}
+// Only used by the camera's "send selected images" mode, which this app doesn't drive.
+int app_queue_file_for_download(struct PtpRuntime *r, int object_id) { (void)r; (void)object_id; return 0; }
+int fuji_discovery_check_cancel(struct PtpRuntime *r) { (void)r; return atomic_load(&g_cancel); }
+
+// ---- Session ------------------------------------------------------------------
+
+ds_session *ds_open(const char *ip, int port, int mode, const char *client_name, int *out_rc) {
+    int rc;
+    ds_session *s = calloc(1, sizeof(*s));
+    if (s == NULL) { *out_rc = DS_ERR_RUNTIME; return NULL; }
+    atomic_store(&g_current, s);
+
+    struct PtpRuntime *r = fuji_ptp_new(PTP_IP_USB);
+    s->r = r;
+    r->priv->transport = (mode == DS_MODE_XAPP) ? FUJI_FEATURE_XAPP_WIRELESS_COMM : FUJI_FEATURE_WIRELESS_COMM;
+    strncpy(r->priv->ip_address, ip, sizeof(r->priv->ip_address) - 1);
+
+    emitf(DS_LOG_INFO, "Connecting to camera at %s…", ip);
+    rc = ptpip_connect(r, r->priv->ip_address, port, 1);
+    if (rc) {
+        emitf(DS_LOG_ERROR, "Couldn't reach the camera at %s:%d", ip, port);
+        fuji_ptp_close(r);
+        free(s);
+        atomic_store(&g_current, NULL);
+        *out_rc = DS_ERR_CONNECT;
+        return NULL;
+    }
+
+    rc = fuji_setup(r, client_name);
+    if (rc) {
+        emitf(DS_LOG_ERROR, "Camera setup failed (%d)", rc);
+        ptpip_device_close(r);
+        fuji_ptp_close(r);
+        free(s);
+        atomic_store(&g_current, NULL);
+        *out_rc = rc;
+        return NULL;
+    }
+
+    *out_rc = DS_OK;
+    return s;
+}
+
+void ds_close(ds_session *s, int graceful) {
+    if (s == NULL) return;
+    struct PtpRuntime *r = s->r;
+    if (graceful && !r->io_kill_switch) {
+        // Closes the PTP session and sends Fuji's goodbye packet.
+        ptp_report_error(r, "Closed by app", 0);
+    } else {
+        ptpip_device_close(r);
+    }
+    fuji_ptp_close(r);
+    if (atomic_load(&g_current) == s) atomic_store(&g_current, NULL);
+    free(s);
+}
+
+const char *ds_camera_name(ds_session *s) { return s ? s->camera_name : ""; }
+int ds_camera_state(ds_session *s) { return s ? s->r->priv->camera_state : -1; }
+
+int ds_supports_remote(ds_session *s) {
+    if (s == NULL) return 0;
+    fujipriv_t *f = s->r->priv;
+    if (f->remote_version == -1) return 0;
+    switch (f->camera_state) {
+        case FUJI_REMOTE_ACCESS:
+        case FUJI_MODE_REMOTE_IMG_VIEW:
+        case FUJI_MODE_REMOTE_IMG_VIEW_XAPP:
+            return 1;
+        default:
+            // X App handover connections report the gallery mode here but can still
+            // switch to live view (libfuji handles the transition).
+            return f->transport == FUJI_FEATURE_XAPP_WIRELESS_COMM;
+    }
+}
+
+int ds_object_count(ds_session *s) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    struct FujiCard *card = fuji_get_card(s->r);
+    if (card->object_handle_list != NULL) return (int)card->n_available_objects;
+    int n = s->r->priv->num_objects;
+    if (n < 0) n = (int)card->n_available_objects;
+    return n;
+}
+
+int ds_handle_at(ds_session *s, int index) {
+    if (s == NULL) return -1;
+    return fuji_to_oh(s->r, index);
+}
+
+int ds_get_object_info(ds_session *s, uint32_t handle, ds_object_info *out) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    struct PtpObjectInfo oi;
+    memset(&oi, 0, sizeof(oi));
+    ptp_mutex_lock(s->r);
+    int rc = ptp_get_object_info(s->r, handle, &oi);
+    ptp_mutex_unlock(s->r);
+    if (rc) return rc;
+    memset(out, 0, sizeof(*out));
+    out->handle = handle;
+    out->format = oi.obj_format;
+    out->size = oi.compressed_size;
+    strncpy(out->filename, oi.filename, sizeof(out->filename) - 1);
+    strncpy(out->date_created, oi.date_created, sizeof(out->date_created) - 1);
+    return DS_OK;
+}
+
+int ds_read_partial(ds_session *s, uint32_t handle, uint32_t offset, uint32_t length,
+                    uint8_t *out, uint32_t capacity, uint32_t *out_len) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    *out_len = 0;
+    ptp_mutex_lock(s->r);
+    int rc = ptp_get_partial_object(s->r, handle, offset, length);
+    if (rc == 0) {
+        uint32_t n = ptp_get_payload_length(s->r);
+        if (n > capacity) n = capacity;
+        memcpy(out, ptp_get_payload(s->r), n);
+        *out_len = n;
+    }
+    ptp_mutex_unlock(s->r);
+    return rc;
+}
+
+int ds_get_thumbnail(ds_session *s, uint32_t handle, uint8_t **out, uint32_t *out_len) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    *out = NULL;
+    *out_len = 0;
+    unsigned int offset = 0, length = 0;
+    ptp_mutex_lock(s->r);
+    int rc = fuji_get_thumb(s->r, (int)handle, &offset, &length);
+    if (rc == 0 && length > 0) {
+        uint8_t *buf = malloc(length);
+        if (buf == NULL) {
+            rc = DS_ERR_RUNTIME;
+        } else {
+            memcpy(buf, ptp_get_payload(s->r) + offset, length);
+            *out = buf;
+            *out_len = length;
+        }
+    } else if (rc == 0) {
+        rc = DS_ERR_UNSUPPORTED;
+    }
+    ptp_mutex_unlock(s->r);
+    return rc;
+}
+
+struct download_ctx {
+    ds_chunk_fn fn;
+    void *ctx;
+};
+
+static int download_adapter(void *arg, void *buf, unsigned int len, unsigned int offset, unsigned int total) {
+    struct download_ctx *d = arg;
+    return d->fn(d->ctx, buf, len, offset, total);
+}
+
+int ds_download(ds_session *s, uint32_t handle, int full_size, ds_chunk_fn fn, void *ctx) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    s->r->priv->compress_images_for_smartphone = full_size ? 0 : 1;
+    struct download_ctx d = { .fn = fn, .ctx = ctx };
+    return fuji_download_file(s->r, (int)handle, download_adapter, &d);
+}
+
+int ds_poll(ds_session *s) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    return fuji_get_events(s->r);
+}
+
+int ds_liveview_start(ds_session *s) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    ptp_mutex_lock(s->r);
+    int rc = fuji_config_liveview(s->r);
+    ptp_mutex_unlock(s->r);
+    return rc;
+}
+
+int ds_liveview_frame(ds_session *s, const uint8_t **out, uint32_t *out_len) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    *out = NULL;
+    *out_len = 0;
+    unsigned int size = 0;
+    int rc = ptp_fuji_read_liveview_frame(s->r, &size);
+    if (rc < 0) return rc;
+    if (rc > 0) return DS_OK; // short header read; treat as "no frame yet"
+    if (size > 0) {
+        *out = s->r->data;
+        *out_len = size;
+    }
+    return DS_OK;
+}
+
+int ds_liveview_stop(ds_session *s) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    ptp_mutex_lock(s->r);
+    int rc = fuji_end_liveview(s->r);
+    if (rc == 0) rc = fuji_config_image_gallery(s->r);
+    ptp_mutex_unlock(s->r);
+    return rc;
+}
+
+int ds_capture(ds_session *s) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    ptp_mutex_lock(s->r);
+    int rc = fuji_capture(s->r);
+    ptp_mutex_unlock(s->r);
+    return rc;
+}

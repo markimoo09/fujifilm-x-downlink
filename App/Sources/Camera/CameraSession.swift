@@ -1,0 +1,257 @@
+import Foundation
+
+/// Errors coming back from the camera library.
+struct CameraError: Error, CustomStringConvertible {
+    let code: Int32
+    let action: String
+
+    /// The link is gone (Wi-Fi dropped, camera slept, socket closed). Worth reconnecting.
+    var isConnectionLost: Bool {
+        code == Int32(DS_ERR_IO) || code == Int32(DS_ERR_CONNECT) || code == Int32(DS_ERR_NO_SESSION) || code == -10 /* PTP_CLOSED */
+    }
+
+    var isCancelled: Bool { code == Int32(DS_ERR_CANCELLED) }
+
+    var description: String {
+        switch code {
+        case Int32(DS_ERR_CONNECT): return "\(action): couldn't reach the camera"
+        case Int32(DS_ERR_IO): return "\(action): connection lost"
+        case Int32(DS_ERR_CANCELLED): return "\(action): cancelled"
+        case Int32(DS_ERR_CHECK_CODE): return "\(action): camera refused the request"
+        default: return "\(action): error \(code)"
+        }
+    }
+}
+
+/// One file on the camera's card, as reported by the camera.
+struct CameraObject: Hashable, Sendable {
+    let handle: UInt32
+    let format: UInt16
+    let size: UInt32
+    let filename: String
+    /// Raw PTP date string, e.g. "20261212T153000".
+    let dateString: String
+
+    var kind: FileKind { FileKind(filename: filename, format: format) }
+    var captureDate: Date? { PTPDate.parse(dateString) }
+
+    /// Identity that survives reconnects (handles can be renumbered between sessions).
+    var stableKey: String { "\(filename)|\(size)|\(dateString)" }
+}
+
+/// A live connection to the camera.
+///
+/// libfuji is blocking and not thread-safe, so every call goes through one serial queue.
+/// Swift callers just `await`.
+final class CameraSession: @unchecked Sendable {
+    let cameraName: String
+    let supportsRemote: Bool
+
+    private let queue: DispatchQueue
+    private var raw: OpaquePointer?
+    private let busyLock = NSLock()
+    private var inFlight = 0
+
+    /// True while any camera operation is queued or running.
+    var isBusy: Bool { busyLock.lock(); defer { busyLock.unlock() }; return inFlight > 0 }
+
+    private init(raw: OpaquePointer, queue: DispatchQueue) {
+        self.raw = raw
+        self.queue = queue
+        self.cameraName = String(cString: ds_camera_name(raw))
+        self.supportsRemote = ds_supports_remote(raw) != 0
+    }
+
+    enum Mode { case xapp, legacyWiFi }
+
+    /// Connects and runs the full camera handshake. Blocks until the camera accepts
+    /// (newer bodies may ask you to press OK on the camera the first time).
+    static func open(ip: String, port: Int32 = 55740, mode: Mode, clientName: String) async throws -> CameraSession {
+        let queue = DispatchQueue(label: "darkslide.camera", qos: .userInitiated)
+        return try await withCheckedThrowingContinuation { cont in
+            queue.async {
+                ds_set_cancel(0)
+                var rc: Int32 = 0
+                let m = mode == .xapp ? Int32(DS_MODE_XAPP) : Int32(DS_MODE_LEGACY_WIFI)
+                guard let raw = ds_open(ip, port, m, clientName, &rc) else {
+                    cont.resume(throwing: CameraError(code: rc, action: "Connect"))
+                    return
+                }
+                cont.resume(returning: CameraSession(raw: raw, queue: queue))
+            }
+        }
+    }
+
+    /// Stop whatever the camera queue is doing at its next checkpoint (downloads check often).
+    static func requestCancel() { ds_set_cancel(1) }
+    static func clearCancel() { ds_set_cancel(0) }
+
+    private func run<T>(_ action: String, _ body: @escaping (OpaquePointer) throws -> T) async throws -> T {
+        busyLock.lock(); inFlight += 1; busyLock.unlock()
+        defer { busyLock.lock(); inFlight -= 1; busyLock.unlock() }
+        return try await withCheckedThrowingContinuation { cont in
+            queue.async { [self] in
+                guard let raw else {
+                    cont.resume(throwing: CameraError(code: Int32(DS_ERR_NO_SESSION), action: action))
+                    return
+                }
+                do { cont.resume(returning: try body(raw)) } catch { cont.resume(throwing: error) }
+            }
+        }
+    }
+
+    func close(graceful: Bool = true) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                if let raw {
+                    ds_close(raw, graceful ? 1 : 0)
+                    self.raw = nil
+                }
+                cont.resume()
+            }
+        }
+    }
+
+    func objectCount() async throws -> Int {
+        try await run("Count photos") { raw in
+            let n = ds_object_count(raw)
+            if n < 0 { throw CameraError(code: n, action: "Count photos") }
+            return Int(n)
+        }
+    }
+
+    func handle(at index: Int) async throws -> UInt32? {
+        try await run("Look up photo") { raw in
+            let h = ds_handle_at(raw, Int32(index))
+            return h <= 0 ? nil : UInt32(h)
+        }
+    }
+
+    func objectInfo(handle: UInt32) async throws -> CameraObject {
+        try await run("Read photo info") { raw in
+            var info = ds_object_info()
+            let rc = ds_get_object_info(raw, handle, &info)
+            if rc != 0 { throw CameraError(code: rc, action: "Read photo info") }
+            return CameraObject(
+                handle: info.handle,
+                format: info.format,
+                size: info.size,
+                filename: withUnsafeBytes(of: info.filename) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) },
+                dateString: withUnsafeBytes(of: info.date_created) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+            )
+        }
+    }
+
+    func readBytes(handle: UInt32, offset: UInt32, length: UInt32) async throws -> Data {
+        try await run("Read photo header") { raw in
+            var buffer = [UInt8](repeating: 0, count: Int(length))
+            var got: UInt32 = 0
+            let rc = buffer.withUnsafeMutableBufferPointer { ptr in
+                ds_read_partial(raw, handle, offset, length, ptr.baseAddress, length, &got)
+            }
+            if rc != 0 { throw CameraError(code: rc, action: "Read photo header") }
+            return Data(buffer.prefix(Int(got)))
+        }
+    }
+
+    func thumbnail(handle: UInt32) async throws -> Data? {
+        try await run("Load thumbnail") { raw in
+            var out: UnsafeMutablePointer<UInt8>?
+            var len: UInt32 = 0
+            let rc = ds_get_thumbnail(raw, handle, &out, &len)
+            if rc == Int32(DS_ERR_UNSUPPORTED) { return nil }
+            if rc != 0 { throw CameraError(code: rc, action: "Load thumbnail") }
+            guard let out else { return nil }
+            defer { ds_free(out) }
+            return Data(bytes: out, count: Int(len))
+        }
+    }
+
+    /// Streams a file to `destination`. `progress` is called on the camera queue.
+    func download(handle: UInt32, fullSize: Bool, to destination: URL, progress: @escaping (Int64, Int64) -> Void) async throws {
+        try await run("Download") { raw in
+            FileManager.default.createFile(atPath: destination.path, contents: nil)
+            let file = try FileHandle(forWritingTo: destination)
+            defer { try? file.close() }
+            let sink = DownloadSink(file: file, progress: progress)
+            let ctx = Unmanaged.passRetained(sink)
+            defer { ctx.release() }
+            let rc = ds_download(raw, handle, fullSize ? 1 : 0, { ctx, data, length, offset, total in
+                guard let ctx, let data else { return 1 }
+                let sink = Unmanaged<DownloadSink>.fromOpaque(ctx).takeUnretainedValue()
+                sink.file.write(Data(bytes: data, count: Int(length)))
+                sink.progress(Int64(offset) + Int64(length), Int64(total))
+                return 0
+            }, ctx.toOpaque())
+            if rc != 0 { throw CameraError(code: rc, action: "Download") }
+        }
+    }
+
+    /// Keep-alive + event poll.
+    func poll() async throws {
+        try await run("Check camera") { raw in
+            let rc = ds_poll(raw)
+            if rc != 0 { throw CameraError(code: rc, action: "Check camera") }
+        }
+    }
+
+    // MARK: Remote shooting
+
+    func startLiveView() async throws {
+        try await run("Start live view") { raw in
+            let rc = ds_liveview_start(raw)
+            if rc != 0 { throw CameraError(code: rc, action: "Start live view") }
+        }
+    }
+
+    /// Returns the next JPEG frame, or nil if none was ready yet.
+    func nextLiveViewFrame() async throws -> Data? {
+        try await run("Live view") { raw in
+            var ptr: UnsafePointer<UInt8>?
+            var len: UInt32 = 0
+            let rc = ds_liveview_frame(raw, &ptr, &len)
+            if rc != 0 { throw CameraError(code: rc, action: "Live view") }
+            guard let ptr, len > 0 else { return nil }
+            return Data(bytes: ptr, count: Int(len))
+        }
+    }
+
+    func stopLiveView() async throws {
+        try await run("Stop live view") { raw in
+            let rc = ds_liveview_stop(raw)
+            if rc != 0 { throw CameraError(code: rc, action: "Stop live view") }
+        }
+    }
+
+    func capture() async throws {
+        try await run("Take photo") { raw in
+            let rc = ds_capture(raw)
+            if rc != 0 { throw CameraError(code: rc, action: "Take photo") }
+        }
+    }
+}
+
+private final class DownloadSink {
+    let file: FileHandle
+    let progress: (Int64, Int64) -> Void
+    init(file: FileHandle, progress: @escaping (Int64, Int64) -> Void) {
+        self.file = file
+        self.progress = progress
+    }
+}
+
+enum PTPDate {
+    private static let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current // cameras store local wall-clock time
+        f.dateFormat = "yyyyMMdd'T'HHmmss"
+        return f
+    }()
+
+    /// Parses "YYYYMMDDThhmmss" with optional ".s" / timezone suffix.
+    static func parse(_ s: String) -> Date? {
+        guard s.count >= 15 else { return nil }
+        return formatter.date(from: String(s.prefix(15)))
+    }
+}

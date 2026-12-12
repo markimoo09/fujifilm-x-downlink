@@ -1,0 +1,94 @@
+import XCTest
+
+/// End-to-end test against the vcam camera simulator (see Tools/vcam.sh).
+/// Skipped unless DARKSLIDE_VCAM=1 is set, since it needs the simulator running.
+final class TransferFlowUITests: XCTestCase {
+    private var signalDir: URL?
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["DARKSLIDE_VCAM"] == "1", "Set DARKSLIDE_VCAM=1 with vcam running to run this test")
+        if let dir = env["DARKSLIDE_SIGNAL_DIR"] { signalDir = URL(fileURLWithPath: dir) }
+    }
+
+    private func launchApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        addUIInterruptionMonitor(withDescription: "Permissions") { alert in
+            for label in ["Allow Full Access", "Allow", "OK"] where alert.buttons[label].exists {
+                alert.buttons[label].tap()
+                return true
+            }
+            return false
+        }
+        // Point the app at the simulator on this Mac and start from a clean slate.
+        app.launchArguments += ["-darkslide.cameraIP", "127.0.0.1", "-darkslide.method", "bluetooth", "-darkslide.uitest", "1"]
+        app.launch()
+        return app
+    }
+
+    /// Tells the host script to do something (e.g. restart the camera) and waits for it.
+    private func handshake(_ name: String, timeout: TimeInterval = 60) {
+        guard let dir = signalDir else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: dir.appendingPathComponent(name).path, contents: nil)
+        let done = dir.appendingPathComponent(name + ".done")
+        let deadline = Date().addingTimeInterval(timeout)
+        while !FileManager.default.fileExists(atPath: done.path) && Date() < deadline { usleep(200_000) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "host never finished \(name)")
+    }
+
+    func testFilterByRatingAndTransferSurvivesCameraRestart() throws {
+        let app = launchApp()
+
+        // Connects on its own when it becomes active.
+        XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 30), "never connected")
+
+        // 4★ and up, JPEG only (the default type), any date.
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'rating' OR label CONTAINS '★'")).firstMatch.tap()
+        app.buttons["4★ and up"].tap()
+
+        // Test card: ratings 0,5,3,4,1,5,2,4,0,5 -> five photos are 4★ or better.
+        XCTAssertTrue(app.staticTexts["5 photos match"].waitForExistence(timeout: 60), "rating filter result wrong")
+        attachScreenshot(app, "filtered")
+
+        // Pull the rug: restart the camera. The app should notice and reconnect by itself.
+        handshake("restart-camera")
+        let transfer = app.buttons["Transfer 5 to Photos"]
+        XCTAssertTrue(transfer.waitForExistence(timeout: 30))
+        let enabled = NSPredicate(format: "isEnabled == true")
+        expectation(for: enabled, evaluatedWith: transfer)
+        waitForExpectations(timeout: 60)
+        transfer.tap()
+        allowPhotosIfAsked()
+
+        let finished = app.staticTexts["5 saved to Photos."].waitForExistence(timeout: 120)
+        if !finished { attachScreenshot(app, "transfer-stuck") }
+        XCTAssertTrue(finished, "transfer didn't finish")
+        attachScreenshot(app, "transferred")
+
+        // Doing it again must not create duplicates.
+        XCTAssertTrue(app.buttons["Nothing to transfer"].waitForExistence(timeout: 10), "already-transferred photos were offered again")
+    }
+
+    /// The Photos permission prompt is shown by SpringBoard, outside the app.
+    private func allowPhotosIfAsked() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let alert = springboard.alerts.firstMatch
+        guard alert.waitForExistence(timeout: 5) else { return }
+        for label in ["Allow Full Access", "Allow", "OK"] where alert.buttons[label].exists {
+            alert.buttons[label].tap()
+            return
+        }
+    }
+
+    private func attachScreenshot(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+        if let dir = signalDir {
+            try? app.screenshot().pngRepresentation.write(to: dir.appendingPathComponent("\(name).png"))
+        }
+    }
+}
