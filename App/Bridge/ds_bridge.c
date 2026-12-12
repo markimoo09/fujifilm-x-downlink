@@ -3,6 +3,7 @@
 // libfuji expects the "frontend" to implement a handful of hooks (app.h and the
 // libpict log functions). They live here and forward to a single Swift log sink.
 
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -21,7 +22,26 @@ int fuji_capture(struct PtpRuntime *r);
 struct ds_session {
     struct PtpRuntime *r;
     char camera_name[64];
+    // libpict hit ptp_panic mid-call: its state (and its recursive mutex) can't be
+    // trusted any more. Every later call fails as "connection lost" so the app reconnects.
+    int poisoned;
 };
+
+// libpict calls ptp_panic (noreturn) when the camera sends something it can't parse.
+// Upstream that aborts the process. Here every entry point records a recovery point,
+// and ptp_panic jumps back to it instead: the session is dropped, the app survives.
+static _Thread_local jmp_buf *tl_recover = NULL;
+
+#define GUARD_BEGIN(s) \
+    if ((s) != NULL && (s)->poisoned) return DS_ERR_IO; \
+    jmp_buf jb__; jmp_buf *prev__ = tl_recover; \
+    if (setjmp(jb__)) { \
+        tl_recover = prev__; \
+        if ((s) != NULL) { (s)->poisoned = 1; ptpip_device_close((s)->r); } \
+        return DS_ERR_IO; \
+    } \
+    tl_recover = &jb__;
+#define GUARD_END() tl_recover = prev__;
 
 static _Atomic(ds_log_fn) g_log = NULL;
 static atomic_int g_cancel = 0;
@@ -75,6 +95,11 @@ __attribute__((noreturn)) void ptp_panic(const char *fmt, ...) {
     va_start(args, fmt);
     emit(DS_LOG_ERROR, fmt, args);
     va_end(args);
+    jmp_buf *recover = tl_recover;
+    if (recover != NULL) {
+        emitf(DS_LOG_ERROR, "The camera sent something unexpected; dropping the connection");
+        longjmp(*recover, 1);
+    }
     abort();
 }
 
@@ -119,7 +144,7 @@ int fuji_discovery_check_cancel(struct PtpRuntime *r) { (void)r; return atomic_l
 
 // ---- Session ------------------------------------------------------------------
 
-ds_session *ds_open(const char *ip, int port, int mode, const char *client_name, int *out_rc) {
+static ds_session *open_impl(const char *ip, int port, int mode, const char *client_name, int *out_rc) {
     int rc;
     ds_session *s = calloc(1, sizeof(*s));
     if (s == NULL) { *out_rc = DS_ERR_RUNTIME; return NULL; }
@@ -156,12 +181,43 @@ ds_session *ds_open(const char *ip, int port, int mode, const char *client_name,
     return s;
 }
 
+ds_session *ds_open(const char *ip, int port, int mode, const char *client_name, int *out_rc) {
+    jmp_buf jb; jmp_buf *prev = tl_recover;
+    if (setjmp(jb)) {
+        tl_recover = prev;
+        // Leak the half-built session rather than free state libpict may still hold,
+        // but close its sockets so the camera sees us go.
+        ds_session *half = atomic_exchange(&g_current, NULL);
+        if (half != NULL && half->r != NULL) ptpip_device_close(half->r);
+        *out_rc = DS_ERR_IO;
+        return NULL;
+    }
+    tl_recover = &jb;
+    ds_session *s = open_impl(ip, port, mode, client_name, out_rc);
+    tl_recover = prev;
+    return s;
+}
+
 void ds_close(ds_session *s, int graceful) {
     if (s == NULL) return;
     struct PtpRuntime *r = s->r;
+    if (s->poisoned) {
+        // Sockets are already closed. Its memory may be mid-update; leave it.
+        if (atomic_load(&g_current) == s) atomic_store(&g_current, NULL);
+        return;
+    }
     if (graceful && !r->io_kill_switch) {
         // Closes the PTP session and sends Fuji's goodbye packet.
+        jmp_buf jb; jmp_buf *prev = tl_recover;
+        if (setjmp(jb)) {
+            tl_recover = prev;
+            ptpip_device_close(r);
+            if (atomic_load(&g_current) == s) atomic_store(&g_current, NULL);
+            return;
+        }
+        tl_recover = &jb;
         ptp_report_error(r, "Closed by app", 0);
+        tl_recover = prev;
     } else {
         ptpip_device_close(r);
     }
@@ -189,7 +245,7 @@ int ds_supports_remote(ds_session *s) {
     }
 }
 
-int ds_object_count(ds_session *s) {
+static int ds_object_count_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     struct FujiCard *card = fuji_get_card(s->r);
     if (card->object_handle_list != NULL) return (int)card->n_available_objects;
@@ -198,12 +254,12 @@ int ds_object_count(ds_session *s) {
     return n;
 }
 
-int ds_handle_at(ds_session *s, int index) {
+static int ds_handle_at_impl(ds_session *s, int index) {
     if (s == NULL) return -1;
     return fuji_to_oh(s->r, index);
 }
 
-int ds_get_object_info(ds_session *s, uint32_t handle, ds_object_info *out) {
+static int ds_get_object_info_impl(ds_session *s, uint32_t handle, ds_object_info *out) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     struct PtpObjectInfo oi;
     memset(&oi, 0, sizeof(oi));
@@ -220,7 +276,7 @@ int ds_get_object_info(ds_session *s, uint32_t handle, ds_object_info *out) {
     return DS_OK;
 }
 
-int ds_read_partial(ds_session *s, uint32_t handle, uint32_t offset, uint32_t length,
+static int ds_read_partial_impl(ds_session *s, uint32_t handle, uint32_t offset, uint32_t length,
                     uint8_t *out, uint32_t capacity, uint32_t *out_len) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     *out_len = 0;
@@ -236,7 +292,7 @@ int ds_read_partial(ds_session *s, uint32_t handle, uint32_t offset, uint32_t le
     return rc;
 }
 
-int ds_get_thumbnail(ds_session *s, uint32_t handle, uint8_t **out, uint32_t *out_len) {
+static int ds_get_thumbnail_impl(ds_session *s, uint32_t handle, uint8_t **out, uint32_t *out_len) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     *out = NULL;
     *out_len = 0;
@@ -269,19 +325,19 @@ static int download_adapter(void *arg, void *buf, unsigned int len, unsigned int
     return d->fn(d->ctx, buf, len, offset, total);
 }
 
-int ds_download(ds_session *s, uint32_t handle, int full_size, ds_chunk_fn fn, void *ctx) {
+static int ds_download_impl(ds_session *s, uint32_t handle, int full_size, ds_chunk_fn fn, void *ctx) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     s->r->priv->compress_images_for_smartphone = full_size ? 0 : 1;
     struct download_ctx d = { .fn = fn, .ctx = ctx };
     return fuji_download_file(s->r, (int)handle, download_adapter, &d);
 }
 
-int ds_poll(ds_session *s) {
+static int ds_poll_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     return fuji_get_events(s->r);
 }
 
-int ds_liveview_start(ds_session *s) {
+static int ds_liveview_start_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     ptp_mutex_lock(s->r);
     int rc = fuji_config_liveview(s->r);
@@ -289,7 +345,7 @@ int ds_liveview_start(ds_session *s) {
     return rc;
 }
 
-int ds_liveview_frame(ds_session *s, const uint8_t **out, uint32_t *out_len) {
+static int ds_liveview_frame_impl(ds_session *s, const uint8_t **out, uint32_t *out_len) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     *out = NULL;
     *out_len = 0;
@@ -304,7 +360,7 @@ int ds_liveview_frame(ds_session *s, const uint8_t **out, uint32_t *out_len) {
     return DS_OK;
 }
 
-int ds_liveview_stop(ds_session *s) {
+static int ds_liveview_stop_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     ptp_mutex_lock(s->r);
     int rc = fuji_end_liveview(s->r);
@@ -313,10 +369,88 @@ int ds_liveview_stop(ds_session *s) {
     return rc;
 }
 
-int ds_capture(ds_session *s) {
+static int ds_capture_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     ptp_mutex_lock(s->r);
     int rc = fuji_capture(s->r);
     ptp_mutex_unlock(s->r);
+    return rc;
+}
+
+int ds_object_count(ds_session *s) {
+    GUARD_BEGIN(s)
+    int rc = ds_object_count_impl(s);
+    GUARD_END()
+    return rc;
+}
+
+int ds_handle_at(ds_session *s, int index) {
+    GUARD_BEGIN(s)
+    int rc = ds_handle_at_impl(s, index);
+    GUARD_END()
+    return rc;
+}
+
+int ds_get_object_info(ds_session *s, uint32_t handle, ds_object_info *out) {
+    GUARD_BEGIN(s)
+    int rc = ds_get_object_info_impl(s, handle, out);
+    GUARD_END()
+    return rc;
+}
+
+int ds_read_partial(ds_session *s, uint32_t handle, uint32_t offset, uint32_t length,
+                    uint8_t *out, uint32_t capacity, uint32_t *out_len) {
+    GUARD_BEGIN(s)
+    int rc = ds_read_partial_impl(s, handle, offset, length, out, capacity, out_len);
+    GUARD_END()
+    return rc;
+}
+
+int ds_get_thumbnail(ds_session *s, uint32_t handle, uint8_t **out, uint32_t *out_len) {
+    GUARD_BEGIN(s)
+    int rc = ds_get_thumbnail_impl(s, handle, out, out_len);
+    GUARD_END()
+    return rc;
+}
+
+int ds_download(ds_session *s, uint32_t handle, int full_size, ds_chunk_fn fn, void *ctx) {
+    GUARD_BEGIN(s)
+    int rc = ds_download_impl(s, handle, full_size, fn, ctx);
+    GUARD_END()
+    return rc;
+}
+
+int ds_poll(ds_session *s) {
+    GUARD_BEGIN(s)
+    int rc = ds_poll_impl(s);
+    GUARD_END()
+    return rc;
+}
+
+int ds_liveview_start(ds_session *s) {
+    GUARD_BEGIN(s)
+    int rc = ds_liveview_start_impl(s);
+    GUARD_END()
+    return rc;
+}
+
+int ds_liveview_frame(ds_session *s, const uint8_t **out, uint32_t *out_len) {
+    GUARD_BEGIN(s)
+    int rc = ds_liveview_frame_impl(s, out, out_len);
+    GUARD_END()
+    return rc;
+}
+
+int ds_liveview_stop(ds_session *s) {
+    GUARD_BEGIN(s)
+    int rc = ds_liveview_stop_impl(s);
+    GUARD_END()
+    return rc;
+}
+
+int ds_capture(ds_session *s) {
+    GUARD_BEGIN(s)
+    int rc = ds_capture_impl(s);
+    GUARD_END()
     return rc;
 }

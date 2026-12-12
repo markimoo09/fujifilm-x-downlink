@@ -63,6 +63,8 @@ final class ConnectionManager {
     private var rewakeWiFi = false
     /// Why the camera has to be paired again, shown on the pairing card.
     private(set) var repairNote: String?
+    /// The previous session's goodbye, while it's still being said.
+    private var closing: Task<Void, Never>?
 
     static let defaultCameraIP = "192.168.0.1"
 
@@ -72,6 +74,9 @@ final class ConnectionManager {
         cameraIP = defaults.string(forKey: "darkslide.cameraIP") ?? Self.defaultCameraIP
         fullSizeImages = defaults.object(forKey: "darkslide.fullSize") as? Bool ?? true
         savedCamera = SavedCameraStore.load()
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        Log.shared.info("App started (\(version) build \(build))")
         bluetooth.clientName = Self.clientName
         bluetooth.onPairingStep = { [weak self] step in self?.pairingStep = step }
         refreshIdlePhase()
@@ -162,6 +167,9 @@ final class ConnectionManager {
     }
 
     private func runLoop() async {
+        // The camera takes one client at a time: let a session that's still closing
+        // (after the app went to the background) finish before opening a new one.
+        await closing?.value
         var attempt = 0
         var everConnected = false
         while !Task.isCancelled {
@@ -350,13 +358,14 @@ final class ConnectionManager {
         let closing = session
         session = nil
         disconnect()
-        Task {
+        self.closing = Task {
             if let closing {
                 CameraSession.requestCancel()
                 await closing.close(graceful: true)
                 CameraSession.clearCancel()
             }
             if task != .invalid { app.endBackgroundTask(task) }
+            self.closing = nil
         }
     }
 
