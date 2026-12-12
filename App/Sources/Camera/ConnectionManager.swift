@@ -206,7 +206,8 @@ final class ConnectionManager {
     /// Closes the dead session; the loop then reconnects on its own.
     func reportConnectionLost(_ error: Error) {
         guard let s = session else { return }
-        Log.shared.error("Connection lost: \(error)")
+        let where_ = UIApplication.shared.applicationState == .background ? "in the background" : "in the app"
+        Log.shared.error("Connection lost: \(error) (\(where_); iPhone Wi-Fi \(Self.wifiAddresses))")
         session = nil
         bluetooth.forgetAccessPointState()
         keepAlive?.cancel()
@@ -405,6 +406,13 @@ final class ConnectionManager {
         throw lastError ?? BluetoothLink.BTError.timeout("waiting for the camera's Wi-Fi")
     }
 
+    /// The iPhone's Wi-Fi addresses, for the log: a different one after a drop means iOS moved
+    /// to another network, the same one that the camera hung up.
+    private static var wifiAddresses: String {
+        let all = CameraWiFi.wifiIPv4Addresses()
+        return all.isEmpty ? "off" : all.joined(separator: ", ")
+    }
+
     /// "192.168.0.x" for 192.168.0.1.
     private static func subnet(of ip: String) -> String {
         ip.split(separator: ".").prefix(3).joined(separator: ".") + ".x"
@@ -415,7 +423,7 @@ final class ConnectionManager {
         cameraName = s.cameraName.isEmpty ? (savedCamera?.name ?? "Camera") : s.cameraName
         connectionGeneration += 1
         phase = .connected
-        Log.shared.info("Connected to \(cameraName)")
+        Log.shared.info("Connected to \(cameraName) (iPhone Wi-Fi \(Self.wifiAddresses))")
         if method == .bluetooth, !isSimulatorTarget {
             // The iPhone found the camera's network, so it will join by itself next time.
             wifiJoinPending = false
@@ -529,10 +537,10 @@ final class ConnectionManager {
 
     func appDidBecomeActive() {
         if backgroundGoodbye != nil {
-            // Back before the goodbye: the session is still up.
+            // Back before the goodbye. The session may still have dropped meanwhile.
             backgroundGoodbye?.cancel()
             backgroundGoodbye = nil
-            Log.shared.info("Back in the app; still connected")
+            Log.shared.info(session != nil ? "Back in the app; still connected" : "Back in the app; reconnecting")
         }
         endBackgroundTask()
         if UserDefaults.standard.bool(forKey: "downlink.demoJoinWiFi") { return }
@@ -547,6 +555,8 @@ final class ConnectionManager {
 /// Why a wait for the camera on Wi-Fi was given up, so the loop wakes it again.
 enum WakeAgain: LocalizedError, Equatable {
     case wifiOff, linkDropped, noAnswer, joinTimedOut(String)
+    /// Asked several times, the camera never reported its Wi-Fi on.
+    case wifiNotStarted
 
     var errorDescription: String? {
         switch self {
@@ -554,6 +564,7 @@ enum WakeAgain: LocalizedError, Equatable {
         case .linkDropped: return "The camera's Bluetooth disconnected."
         case .noAnswer: return "The camera didn't answer within \(Int(WiFiWait.answerWindow)) seconds."
         case .joinTimedOut(let ssid): return "Timed out waiting to join \(ssid)."
+        case .wifiNotStarted: return "The camera didn't turn its Wi-Fi on."
         }
     }
 
@@ -564,7 +575,7 @@ enum WakeAgain: LocalizedError, Equatable {
     var needsFreshLink: Bool {
         switch self {
         case .wifiOff, .linkDropped: return false
-        case .noAnswer, .joinTimedOut: return true
+        case .noAnswer, .joinTimedOut, .wifiNotStarted: return true
         }
     }
 }

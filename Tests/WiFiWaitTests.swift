@@ -64,5 +64,24 @@ final class WiFiWaitTests: XCTestCase {
     func testReasonsReadPlainly() {
         XCTAssertEqual(WakeAgain.noAnswer.localizedDescription, "The camera didn't answer within 45 seconds.")
         XCTAssertEqual(WakeAgain.wifiOff.localizedDescription, "The camera turned its Wi-Fi off.")
+        XCTAssertEqual(WakeAgain.wifiNotStarted.localizedDescription, "The camera didn't turn its Wi-Fi on.")
+    }
+
+    // Field log 2026-12-12 23:37: the X-M5 ended a session, and the request to start its Wi-Fi
+    // again, sent 4 s later, was ignored. The app showed the network card for a network that
+    // wasn't there and waited forever.
+    func testSilenceAfterAskingForWiFiAsksAgainThenReplacesTheLink() {
+        XCTAssertEqual(WiFiLaunch.afterSilence(launches: 1, hearsState: true), .askAgain)
+        XCTAssertEqual(WiFiLaunch.afterSilence(launches: 2, hearsState: true), .askAgain)
+        XCTAssertEqual(WiFiLaunch.afterSilence(launches: 3, hearsState: true), .giveUp)
+    }
+
+    func testCameraThatCantReportItsWiFiIsJoinedAnyway() {
+        // Without notifications on its Wi-Fi state, silence says nothing.
+        XCTAssertEqual(WiFiLaunch.afterSilence(launches: 1, hearsState: false), .joinAnyway)
+    }
+
+    func testWiFiThatNeverStartedGetsAFreshLink() {
+        XCTAssertTrue(WakeAgain.wifiNotStarted.needsFreshLink)
     }
 }

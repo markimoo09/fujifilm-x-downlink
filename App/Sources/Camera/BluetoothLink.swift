@@ -291,6 +291,7 @@ final class BluetoothLink: NSObject {
 
             // The camera answers on AP state a few seconds later: 1 = up, 0 = busy.
             var busy = 0
+            var launches = 1
             while true {
                 let answer: Data?
                 do {
@@ -302,7 +303,21 @@ final class BluetoothLink: NSObject {
                     return creds
                 }
                 guard let answer else {
-                    Log.shared.info("Camera didn't report its Wi-Fi yet; trying to join anyway")
+                    let hearsState = characteristics[UUIDs.apState]?.isNotifying ?? false
+                    switch WiFiLaunch.afterSilence(launches: launches, hearsState: hearsState) {
+                    case .joinAnyway:
+                        Log.shared.info("Camera can't report its Wi-Fi; trying to join anyway")
+                    case .askAgain:
+                        // Right after a session ends the camera ignores the request while it
+                        // shuts its Wi-Fi down (about 10 s on the X-M5).
+                        Log.shared.info("Camera didn't answer; asking again")
+                        launches += 1
+                        try await launchWiFi()
+                        continue
+                    case .giveUp:
+                        Log.shared.info("Camera didn't turn its Wi-Fi on after \(launches) requests")
+                        throw WakeAgain.wifiNotStarted
+                    }
                     break
                 }
                 let state = Self.u16(answer).map { $0 & 0x7FFF }
@@ -904,5 +919,28 @@ extension BluetoothLink: CBPeripheralDelegate {
             guard peripheral === self.peripheral, let w = writeWaiters.removeValue(forKey: characteristic.uuid) else { return }
             if let error { w.cont.resume(throwing: BluetoothLink.translate(error)) } else { w.cont.resume() }
         }
+    }
+}
+
+/// What to do when the camera says nothing after being asked to start its Wi-Fi. Kept apart
+/// from the link so it can be tested without a camera.
+enum WiFiLaunch {
+    /// Requests in a row the camera may ignore before the link is replaced.
+    static let maxLaunches = 3
+
+    enum Next: Equatable {
+        /// Send the request again on the same link.
+        case askAgain
+        /// The camera can't report its Wi-Fi state: assume it's coming up.
+        case joinAnyway
+        /// Wake it again over a fresh Bluetooth link.
+        case giveUp
+    }
+
+    /// `launches`: requests sent so far. `hearsState`: notifications on the Wi-Fi state are on,
+    /// so silence means the request was ignored rather than unreported.
+    static func afterSilence(launches: Int, hearsState: Bool) -> Next {
+        guard hearsState else { return .joinAnyway }
+        return launches < maxLaunches ? .askAgain : .giveUp
     }
 }
