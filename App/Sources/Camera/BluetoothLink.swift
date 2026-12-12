@@ -165,16 +165,26 @@ final class BluetoothLink: NSObject {
     var clientName = "Darkslide"
     /// Called when the camera's Bluetooth link drops.
     var onDisconnect: (() -> Void)?
+    /// Called when the camera reports its access point on (true) or off (false).
+    var onWiFiState: ((Bool) -> Void)?
+    /// A milestone of waking the camera ("Bluetooth connected"); the owner logs how long it took.
+    var onStage: ((String) -> Void)?
     /// What the person should be doing right now during pairing, or nil.
     var onPairingStep: ((String?) -> Void)?
 
     /// Confirming on the iPhone and pressing OK on the camera takes people a while.
     private static let confirmTimeout: TimeInterval = 90
+    /// The most a whole wake may take. A normal one takes 10 to 25 s. CoreBluetooth never
+    /// gives up on a connect by itself, and some steps can wait far longer than this.
+    static let wakeLimit: TimeInterval = 60
 
     /// Connected, discovered and registered: safe to ask for Wi-Fi.
     private(set) var isReady = false
     /// The camera's last report of its access point: true once it said it's up.
     private var accessPointUp = false
+    /// The wake in progress, if any. A wake that was abandoned or replaced must not tear
+    /// down the link a newer one is using.
+    private var currentWake: Int?
 
     override init() {
         super.init()
@@ -213,6 +223,7 @@ final class BluetoothLink: NSObject {
             if secure {
                 onPairingStep?("Check the codes match, tap Pair on the iPhone, then press OK on the camera")
                 idNumber = try await register(storedID: nil)
+                Log.shared.info("Registered with the camera")
             } else {
                 guard let token else { throw BTError.rejected("The camera isn't in pairing mode. On the camera, start Pairing Registration and try again.") }
                 onPairingStep?("Tap Pair on the iPhone, then press OK on the camera")
@@ -237,8 +248,17 @@ final class BluetoothLink: NSObject {
     }
 
     /// Reconnects to an already-paired camera (if needed) and asks it to start Wi-Fi.
-    /// Returns the network to join. On any failure the link is torn down.
+    /// Returns the network to join. On any failure the link is torn down. Gives up after
+    /// `wakeLimit` seconds however far it got.
     func wakeWiFi(for saved: SavedCamera) async throws -> WiFiCredentials {
+        let wake = token()
+        currentWake = wake
+        defer { if currentWake == wake { currentWake = nil } }
+        scheduleTimeout(Self.wakeLimit) { [weak self] in
+            guard let self, self.currentWake == wake else { return }
+            Log.shared.info("Waking the camera took over \(Int(Self.wakeLimit)) s; dropping this try")
+            self.abandonWake(BTError.timeout("waking the camera over Bluetooth"))
+        }
         do {
             try await waitUntilPoweredOn()
             if !isReady { try await openLink(to: saved) }
@@ -248,9 +268,12 @@ final class BluetoothLink: NSObject {
 
             if accessPointUp, let pw = saved.password {
                 // Already on; asking again would only restart it under someone joining.
+                stage("Camera Wi-Fi already on")
                 return WiFiCredentials(ssid: ssid, password: pw)
             }
 
+            // A wake whose loop was stopped mustn't switch the camera's Wi-Fi on after all.
+            try Task.checkCancellation()
             Log.shared.info("Asking the camera to turn on Wi-Fi…")
             notifications[UUIDs.apState] = nil
             try await launchWiFi()
@@ -283,8 +306,11 @@ final class BluetoothLink: NSObject {
                     break
                 }
                 let state = Self.u16(answer).map { $0 & 0x7FFF }
-                Log.shared.info("Camera Wi-Fi state: \(state.map(String.init) ?? "?")")
-                if state != 0 { break }
+                if state != 0 {
+                    stage("Camera Wi-Fi on")
+                    break
+                }
+                Log.shared.info("Camera Wi-Fi state: 0")
                 busy += 1
                 if busy >= 18 {
                     throw BTError.rejected("The camera is busy. Leave its menus or playback, wait a few seconds and try again.")
@@ -294,21 +320,42 @@ final class BluetoothLink: NSObject {
             }
             return creds
         } catch {
-            reset(hard: false)
+            if currentWake == wake { reset(hard: false) }
             throw error
         }
     }
 
+    /// Stops a wake in progress (its loop was stopped). Its link isn't ready to use anyway.
+    func cancelWake() {
+        guard currentWake != nil else { return }
+        abandonWake(CancellationError())
+    }
+
+    /// The camera may switch its Wi-Fi off after a session ends without saying so: ask
+    /// for it again on the next wake instead of trusting the last report.
+    func forgetAccessPointState() {
+        accessPointUp = false
+    }
+
+    private func abandonWake(_ error: Error) {
+        currentWake = nil
+        // Also release a wait for Bluetooth to power on, which has no timer of its own.
+        let waiting = stateWaiters
+        stateWaiters.removeAll()
+        waiting.forEach { $0.resume(throwing: error) }
+        reset(hard: false, because: error)
+    }
+
     /// Drops the link. `hard` also replaces the Bluetooth manager, discarding every
     /// cached peripheral and any connection iOS is still trying to make.
-    func reset(hard: Bool) {
+    func reset(hard: Bool, because error: Error = BTError.disconnected) {
         if let p = peripheral { central.cancelPeripheralConnection(p) }
         peripheral?.delegate = nil
         peripheral = nil
         characteristics.removeAll()
         isReady = false
         accessPointUp = false
-        failEverything(BTError.disconnected)
+        failEverything(error)
         if hard {
             Log.shared.info("Restarting Bluetooth")
             central.stopScan()
@@ -344,6 +391,7 @@ final class BluetoothLink: NSObject {
             let (found, _) = try await scan(timeout: 20) { p, _ in p.identifier == saved.peripheralID }
             try await connect(found, timeout: 15)
         }
+        stage("Bluetooth connected")
         try await discoverEverything()
         if characteristics[UUIDs.identificationNumber] != nil {
             // Paired the old way (an earlier Darkslide), or the number was lost: the camera
@@ -357,6 +405,11 @@ final class BluetoothLink: NSObject {
         // subscribe() stops quietly if the link dropped; don't call a dead link ready.
         guard peripheral != nil else { throw BTError.disconnected }
         isReady = true
+        stage("Registered with the camera")
+    }
+
+    private func stage(_ what: String) {
+        if let onStage { onStage(what) } else { Log.shared.info(what) }
     }
 
     // MARK: Registration
@@ -381,7 +434,6 @@ final class BluetoothLink: NSObject {
         await subscribe(UUIDs.registrationSubscriptions + UUIDs.liveSubscriptions,
                         required: Set(UUIDs.registrationSubscriptions))
         guard peripheral != nil else { throw BTError.disconnected }
-        Log.shared.info("Registered with the camera")
         return ours
     }
 
@@ -487,30 +539,45 @@ final class BluetoothLink: NSObject {
             let packet = Self.timePacket(now: Date(), zone: .current)
             Task { try? await write(UUIDs.utcAndTimeZone, packet) }
         } else if characteristics[UUIDs.legacyTime] != nil {
-            let now = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date())
-            let year = UInt16(now.year ?? 2026)
-            let bytes: [UInt8] = [UInt8(year & 0xFF), UInt8(year >> 8), UInt8(now.month ?? 1), UInt8(now.day ?? 1),
-                                  UInt8(now.hour ?? 0), UInt8(now.minute ?? 0), UInt8(now.second ?? 0)]
-            Task { try? await write(UUIDs.legacyTime, Data(bytes)) }
+            Log.shared.info("Setting the camera's clock (local time)")
+            let packet = Self.localTimePacket(now: Date(), zone: .current)
+            Task { try? await write(UUIDs.legacyTime, packet) }
         }
     }
 
-    /// 12 bytes: UTC year (u16 LE), month, day, hour, minute, second, the standard offset in
-    /// hundredths of an hour (i32 LE), then 1 if daylight saving time is on.
+    /// Fujifilm's UTC_AND_TIMEZONE, 12 bytes: UTC year (u16 LE), month, day, hour, minute,
+    /// second, the zone's standard offset in hundredths of an hour (i32 LE, +5:30 = 550),
+    /// then 1 if daylight saving time is on. Layout from Fuji_Remote and GeoShutter, which
+    /// took it from Fujifilm's app.
+    ///
+    /// The X-M5 takes the fields as UTC and adds the offset: set at 21:15:16 in Manila
+    /// (13:15:16 UTC), it stamped a JPEG 21:15:16 +08:00, the right moment.
     nonisolated static func timePacket(now: Date, zone: TimeZone) -> Data {
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(identifier: "UTC")!
-        let c = utc.dateComponents([.year, .month, .day, .hour, .minute, .second], from: now)
         let dst = zone.isDaylightSavingTime(for: now)
         let standard = zone.secondsFromGMT(for: now) - Int(zone.daylightSavingTimeOffset(for: now))
         let hundredths = Int32((Double(standard) * 100 / 3600).rounded())
-        let year = UInt16(c.year ?? 2026)
-        var bytes: [UInt8] = [UInt8(year & 0xFF), UInt8(year >> 8),
-                              UInt8(c.month ?? 1), UInt8(c.day ?? 1), UInt8(c.hour ?? 0), UInt8(c.minute ?? 0), UInt8(c.second ?? 0)]
         let o = UInt32(bitPattern: hundredths)
+        var bytes = dateBytes(now, in: utc)
         bytes += [UInt8(o & 0xFF), UInt8((o >> 8) & 0xFF), UInt8((o >> 16) & 0xFF), UInt8(o >> 24)]
         bytes.append(dst ? 1 : 0)
         return Data(bytes)
+    }
+
+    /// Fujifilm's older DATE_TIME, 7 bytes: the phone's local year (u16 LE), month, day, hour,
+    /// minute and second, with no zone. Only for bodies without UTC_AND_TIMEZONE.
+    nonisolated static func localTimePacket(now: Date, zone: TimeZone) -> Data {
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = zone
+        return Data(dateBytes(now, in: local))
+    }
+
+    private nonisolated static func dateBytes(_ date: Date, in calendar: Calendar) -> [UInt8] {
+        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        let year = UInt16(c.year ?? 2026)
+        return [UInt8(year & 0xFF), UInt8(year >> 8), UInt8(c.month ?? 1), UInt8(c.day ?? 1),
+                UInt8(c.hour ?? 0), UInt8(c.minute ?? 0), UInt8(c.second ?? 0)]
     }
 
     nonisolated static func u16(_ d: Data) -> UInt16? {
@@ -545,7 +612,10 @@ final class BluetoothLink: NSObject {
             Log.shared.verbose("Camera BT notify \(uuid.uuidString.prefix(8)): \(hex)")
         }
         if uuid == UUIDs.dateSyncState, Self.u16(value) == 1 { sendTime() }
-        if uuid == UUIDs.apState, let s = Self.u16(value) { accessPointUp = (s & 0x7FFF) == 1 }
+        if uuid == UUIDs.apState, let s = Self.u16(value) {
+            accessPointUp = (s & 0x7FFF) == 1
+            onWiFiState?((s & 0x7FFF) != 0)
+        }
         if let w = notificationWaiters.removeValue(forKey: uuid) {
             w.cont.resume(returning: value)
         } else if uuid == UUIDs.apState {
@@ -601,6 +671,12 @@ final class BluetoothLink: NSObject {
             // Without this iOS keeps trying in the background and the next attempt
             // collides with it.
             self.central.cancelPeripheralConnection(p)
+            // Forget it too, or the late "disconnected" from this cancel fails the scan
+            // that follows (it did, twice, in field logs).
+            if self.peripheral === p {
+                self.peripheral = nil
+                self.characteristics.removeAll()
+            }
             w.cont.resume(throwing: BTError.timeout("connecting over Bluetooth (is the camera on?)"))
         }
         try await withCheckedThrowingContinuation { connectWaiter = Waiter(token: t, cont: $0) }

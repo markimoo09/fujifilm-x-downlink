@@ -42,6 +42,19 @@ final class ConnectionManager {
     private(set) var savedCamera: SavedCamera?
     /// Bumped on every successful (re)connect so views can refresh.
     private(set) var connectionGeneration = 0
+    /// You disconnected on purpose: the app doesn't reconnect by itself until you tap Connect.
+    private(set) var stayDisconnected = false
+
+    /// A connection is on its way, for the loader. The phase alone can't say so: with the iPhone
+    /// already on the camera's Wi-Fi the session opens straight from `.idle`, and Try again
+    /// starts from `.failed`. The loop running without a session covers both.
+    var isConnecting: Bool {
+        switch phase {
+        case .wakingCamera, .connecting, .reconnecting, .joinWiFi: return true
+        case .connected, .needsPairing, .pairing: return false
+        case .idle, .failed: return loop != nil && session == nil
+        }
+    }
 
     var method: ConnectionMethod {
         didSet { UserDefaults.standard.set(method.rawValue, forKey: "darkslide.method"); disconnect() ; refreshIdlePhase() }
@@ -58,13 +71,32 @@ final class ConnectionManager {
     private var loop: Task<Void, Never>?
     private var keepAlive: Task<Void, Never>?
     private var lostSignal: CheckedContinuation<Void, Never>?
-    /// Set when the camera's Wi-Fi is up but it won't talk: ask it over Bluetooth to
-    /// start Wi-Fi again instead of retrying a camera that has stopped listening.
-    private var rewakeWiFi = false
+    /// Set when a wait for the camera was given up, or its Wi-Fi was up but it wouldn't talk:
+    /// the next wake asks for its Wi-Fi again instead of trusting the last report.
+    @ObservationIgnored private var rewake: Rewake?
+    private enum Rewake {
+        /// Over the Bluetooth link we have (if it's gone, the wake makes a new one).
+        case sameLink
+        /// Over a fresh link, as Stop and Connect would after a drop.
+        case freshLink
+    }
+    /// What the camera said over Bluetooth while we wait for it on Wi-Fi.
+    @ObservationIgnored private var heardWhileWaiting = WiFiWait.Heard()
+    /// Waits in a row that ran out while the iPhone was expected to join by itself.
+    @ObservationIgnored private var missedAnswers = 0
+    /// When the current wake began; the log times each stage from here.
+    @ObservationIgnored private var wakeStarted = Date()
     /// Why the camera has to be paired again, shown on the pairing card.
     private(set) var repairNote: String?
     /// The previous session's goodbye, while it's still being said.
     private var closing: Task<Void, Never>?
+
+    /// The iPhone may not know this camera's Wi-Fi yet (just paired, or it stopped joining by
+    /// itself): show the network and password to join by hand. Cleared once the camera answers.
+    private var wifiJoinPending: Bool {
+        get { UserDefaults.standard.bool(forKey: "darkslide.wifiJoinPending") }
+        set { UserDefaults.standard.set(newValue, forKey: "darkslide.wifiJoinPending") }
+    }
 
     static let defaultCameraIP = "192.168.0.1"
 
@@ -79,6 +111,9 @@ final class ConnectionManager {
         Log.shared.info("App started (\(version) build \(build))")
         bluetooth.clientName = Self.clientName
         bluetooth.onPairingStep = { [weak self] step in self?.pairingStep = step }
+        bluetooth.onStage = { [weak self] stage in self?.logStage(stage) }
+        bluetooth.onWiFiState = { [weak self] on in self?.heardWhileWaiting.wifiOff = !on }
+        bluetooth.onDisconnect = { [weak self] in self?.heardWhileWaiting.linkDropped = true }
         refreshIdlePhase()
         #if DEBUG
         if defaults.bool(forKey: "darkslide.demoJoinWiFi") {
@@ -101,13 +136,17 @@ final class ConnectionManager {
 
     func pair() {
         guard phase != .pairing else { return }
+        stayDisconnected = false
         phase = .pairing
         Task {
             do {
                 savedCamera = try await bluetooth.pair()
                 repairNote = nil
+                // The iPhone may not know this camera's network yet: show it until it answers.
+                wifiJoinPending = true
                 phase = .idle
-                connect()
+                // Unless pairing was cancelled with Disconnect meanwhile.
+                if !stayDisconnected { connect() }
             } catch {
                 Log.shared.error("Pairing failed: \(error.localizedDescription)")
                 phase = .failed(error.localizedDescription)
@@ -127,10 +166,22 @@ final class ConnectionManager {
 
     /// Starts (or restarts) the connect-and-stay-connected loop.
     func connect() {
+        stayDisconnected = false
         guard loop == nil else { return }
         loopID &+= 1
         let id = loopID
         loop = Task { await runLoop(id: id) }
+    }
+
+    /// The Disconnect button: end the session and stay disconnected until Connect is tapped.
+    ///
+    /// The Bluetooth link stays up. The camera already knows the session is over (it gets a
+    /// proper goodbye), the next Connect skips reconnecting and registering (about 5 s), and
+    /// closing a live link can make the camera drop the next one about 20 s in, Wi-Fi and all.
+    func disconnectByUser() {
+        Log.shared.info("Disconnected by you")
+        stayDisconnected = true
+        disconnect()
     }
 
     func disconnect() {
@@ -139,8 +190,11 @@ final class ConnectionManager {
         keepAlive?.cancel()
         keepAlive = nil
         lostSignal?.resume(); lostSignal = nil
+        // A wake still running belonged to the loop that just stopped.
+        bluetooth.cancelWake()
         if let s = session {
             session = nil
+            bluetooth.forgetAccessPointState()
             CameraSession.requestCancel()
             Task { await s.close(graceful: true); CameraSession.clearCancel() }
         }
@@ -154,16 +208,19 @@ final class ConnectionManager {
         guard let s = session else { return }
         Log.shared.error("Connection lost: \(error)")
         session = nil
+        bluetooth.forgetAccessPointState()
         keepAlive?.cancel()
         keepAlive = nil
         Task { await s.close(graceful: false) }
         lostSignal?.resume(); lostSignal = nil
     }
 
-    /// Suspends until there's a live session. Throws if the calling task is cancelled.
+    /// Suspends until there's a live session. Throws if the calling task is cancelled, or
+    /// if you disconnected, since then no session is coming.
     func waitUntilConnected() async throws {
         while session == nil {
             try Task.checkCancellation()
+            if stayDisconnected { throw CancellationError() }
             try await Task.sleep(nanoseconds: 300_000_000)
         }
     }
@@ -177,6 +234,7 @@ final class ConnectionManager {
         await closing?.value
         var attempt = 0
         var everConnected = false
+        missedAnswers = 0
         while !Task.isCancelled {
             do {
                 try await establish()
@@ -206,7 +264,13 @@ final class ConnectionManager {
                 attempt += 1
                 let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 Log.shared.error("Connect attempt \(attempt) failed: \(reason)")
-                if error is CameraError, method == .bluetooth { rewakeWiFi = true }
+                if method == .bluetooth {
+                    if let again = error as? WakeAgain {
+                        rewake = again.needsFreshLink ? .freshLink : .sameLink
+                    } else if error is CameraError {
+                        rewake = .freshLink
+                    }
+                }
                 // Give up only if we never got in and it keeps failing; after a successful
                 // connection we keep trying (the camera may just be asleep).
                 if !everConnected && attempt >= 6 {
@@ -216,7 +280,11 @@ final class ConnectionManager {
                 // Every third failure, start Bluetooth over completely: the in-app version
                 // of turning the iPhone's Bluetooth off and on.
                 if method == .bluetooth, attempt % 3 == 0 { bluetooth.reset(hard: true) }
-                phase = .reconnecting(attempt: attempt, reason: reason)
+                // Someone joining by hand keeps the network and password in view while the
+                // camera is woken again.
+                if !(error is WakeAgain && showsJoinCard) {
+                    phase = .reconnecting(attempt: attempt, reason: reason)
+                }
                 let delay = min(Double(attempt), 5.0)
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
@@ -235,30 +303,58 @@ final class ConnectionManager {
             guard let saved = savedCamera else { phase = .needsPairing; throw CancellationError() }
             // Already on the camera's Wi-Fi? Only the camera answering proves it: plenty of
             // home routers also hand out 192.168.0.x addresses.
-            if !rewakeWiFi, CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP),
+            if rewake == nil, CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP),
                let s = try? await openSession() {
                 return finish(s)
             }
             try Task.checkCancellation()
-            phase = .wakingCamera
+            if !showsJoinCard { phase = .wakingCamera }
+            switch rewake {
+            case .freshLink: bluetooth.reset(hard: false)
+            case .sameLink: bluetooth.forgetAccessPointState()
+            case nil: break
+            }
+            wakeStarted = Date()
             let creds = try await bluetooth.wakeWiFi(for: saved)
-            rewakeWiFi = false
+            rewake = nil
+            // Only what the camera says from here on counts. Some bodies close Bluetooth as
+            // their Wi-Fi comes up; for them a missing link means nothing.
+            heardWhileWaiting = WiFiWait.Heard()
+            let linkUp = bluetooth.isReady
             savedCamera = SavedCameraStore.load() ?? saved
             let joined = await CameraWiFi.tryAutoJoin(ssid: creds.ssid, password: creds.password)
-            let waiting: Phase = joined ? .connecting : .joinWiFi(ssid: creds.ssid, password: creds.password)
-            // The camera switches its Wi-Fi off again if nobody joins within a short while,
-            // and joining by hand takes longer than that. Keep asking it to stay on.
-            finish(try await openWhenCameraAnswers(showing: waiting, timeout: 300) { [weak self] in
-                guard let self else { return }
-                Log.shared.info("Still waiting; asking the camera to keep its Wi-Fi on")
-                do { _ = try await self.bluetooth.wakeWiFi(for: saved) } catch {
-                    Log.shared.info("Couldn't re-wake the camera's Wi-Fi: \(error.localizedDescription)")
+            // Without the Hotspot entitlement (free signing) the iPhone can't be moved onto the
+            // camera's network: iOS stays on a working home Wi-Fi it already knows. So unless the
+            // join above worked, show the network and password every time.
+            let wait = WiFiWait(autoJoin: joined,
+                                watchLink: linkUp)
+            let waiting: Phase = wait.autoJoin ? .connecting : .joinWiFi(ssid: creds.ssid, password: creds.password)
+            do {
+                finish(try await openWhenCameraAnswers(showing: waiting, timeout: 300, wait: wait))
+            } catch WakeAgain.noAnswer {
+                missedAnswers += 1
+                if !WiFiWait.expectsAutoJoin(joinPending: wifiJoinPending, missedAnswers: missedAnswers) {
+                    // The network may have been removed from the iPhone: show it to join by hand.
+                    Log.shared.info("The iPhone isn't joining \(creds.ssid) by itself; showing it to join")
+                    wifiJoinPending = true
                 }
-            })
+                throw WakeAgain.noAnswer
+            }
 
         case .cameraWiFiMenu:
             finish(try await openWhenCameraAnswers(showing: .joinWiFi(ssid: "FUJIFILM-…", password: nil), timeout: 180))
         }
+    }
+
+    /// The network-and-password card is up.
+    private var showsJoinCard: Bool {
+        if case .joinWiFi = phase { return true }
+        return false
+    }
+
+    private func logStage(_ stage: String) {
+        let seconds = Date().timeIntervalSince(wakeStarted)
+        Log.shared.info("\(stage) after \(String(format: "%.1f", seconds)) s")
     }
 
     private func openSession() async throws -> CameraSession {
@@ -269,32 +365,49 @@ final class ConnectionManager {
 
     /// Keeps trying until the camera itself answers, showing `waiting` meanwhile (the
     /// network to join, when the iPhone can't join it automatically).
+    ///
+    /// With `wait` (Bluetooth wakes), gives up early with `WakeAgain` when the camera turns
+    /// its Wi-Fi off, drops Bluetooth or, if the iPhone joins by itself, doesn't answer in
+    /// time; the loop then wakes it again. Nothing here talks Bluetooth, so a
+    /// slow link can't hold up the tries.
     private func openWhenCameraAnswers(showing waiting: Phase, timeout: TimeInterval,
-                                       keepAwake: (() async -> Void)? = nil) async throws -> CameraSession {
+                                       wait: WiFiWait? = nil) async throws -> CameraSession {
         let start = Date()
-        var lastWake = Date()
         var lastError: Error?
+        var onNetwork = CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP)
         while Date().timeIntervalSince(start) < timeout {
             try Task.checkCancellation()
-            if let keepAwake, Date().timeIntervalSince(lastWake) > 30 {
-                lastWake = Date()
-                await keepAwake()
-            }
+            if phase != waiting { phase = waiting }
             if CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP) {
+                if !onNetwork, wait != nil { logStage("iPhone joined a \(Self.subnet(of: cameraIP)) network") }
+                onNetwork = true
                 do {
-                    return try await openSession()
+                    let s = try await openSession()
+                    if wait != nil { logStage("Camera answered") }
+                    return s
                 } catch let e as CameraError where !e.isCancelled {
                     // Wrong network (a home router refuses) or the camera isn't ready yet.
                     lastError = e
                 }
+            } else {
+                onNetwork = false
             }
-            if phase != waiting { phase = waiting }
+            if let wait, let why = wait.check(waited: Date().timeIntervalSince(start), heard: heardWhileWaiting) {
+                throw why
+            }
             try await Task.sleep(nanoseconds: 2_000_000_000)
         }
         if case .joinWiFi(let ssid, _) = waiting {
+            // Over Bluetooth, wake it again: its Wi-Fi may have gone off unannounced.
+            if wait != nil { throw WakeAgain.joinTimedOut(ssid) }
             throw BluetoothLink.BTError.timeout("waiting to join \(ssid)")
         }
         throw lastError ?? BluetoothLink.BTError.timeout("waiting for the camera's Wi-Fi")
+    }
+
+    /// "192.168.0.x" for 192.168.0.1.
+    private static func subnet(of ip: String) -> String {
+        ip.split(separator: ".").prefix(3).joined(separator: ".") + ".x"
     }
 
     private func finish(_ s: CameraSession) {
@@ -303,6 +416,11 @@ final class ConnectionManager {
         connectionGeneration += 1
         phase = .connected
         Log.shared.info("Connected to \(cameraName)")
+        if method == .bluetooth, !isSimulatorTarget {
+            // The iPhone found the camera's network, so it will join by itself next time.
+            wifiJoinPending = false
+            missedAnswers = 0
+        }
         startKeepAlive(s)
     }
 
@@ -331,6 +449,8 @@ final class ConnectionManager {
         while true {
             try Task.checkCancellation()
             if session == nil {
+                // After Disconnect, only Connect brings the camera back, not work left running.
+                if stayDisconnected { throw CancellationError() }
                 if loop == nil { connect() }
                 try await waitUntilConnected()
             }
@@ -363,6 +483,7 @@ final class ConnectionManager {
         }
         let closing = session
         session = nil
+        bluetooth.forgetAccessPointState()
         disconnect()
         self.closing = Task {
             if let closing {
@@ -377,9 +498,71 @@ final class ConnectionManager {
 
     func appDidBecomeActive() {
         if UserDefaults.standard.bool(forKey: "darkslide.demoJoinWiFi") { return }
+        if stayDisconnected { return }
         if session == nil, loop == nil, phase != .needsPairing, phase != .pairing {
             if case .failed = phase { return }
             connect()
         }
+    }
+}
+
+/// Why a wait for the camera on Wi-Fi was given up, so the loop wakes it again.
+enum WakeAgain: LocalizedError, Equatable {
+    case wifiOff, linkDropped, noAnswer, joinTimedOut(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .wifiOff: return "The camera turned its Wi-Fi off."
+        case .linkDropped: return "The camera's Bluetooth disconnected."
+        case .noAnswer: return "The camera didn't answer within \(Int(WiFiWait.answerWindow)) seconds."
+        case .joinTimedOut(let ssid): return "Timed out waiting to join \(ssid)."
+        }
+    }
+
+    /// Whether to wake the camera again over a fresh Bluetooth link. A link that just said
+    /// the Wi-Fi went off is alive, and one that dropped gets replaced anyway. Closing a live
+    /// link can make the camera drop the next one about 20 s in (GeoShutter saw this on an
+    /// X100VI), so only silence earns a fresh one.
+    var needsFreshLink: Bool {
+        switch self {
+        case .wifiOff, .linkDropped: return false
+        case .noAnswer, .joinTimedOut: return true
+        }
+    }
+}
+
+/// Decides, while the iPhone joins the camera's Wi-Fi, when waiting is pointless and the
+/// camera should be woken again. Kept apart from the loop so it can be tested without one.
+struct WiFiWait {
+    /// In field logs the camera answered 14 to 25 s after reporting its Wi-Fi on, most of it
+    /// iOS joining the network. Past this it isn't coming.
+    static let answerWindow: TimeInterval = 45
+
+    /// What the camera said over Bluetooth during the wait.
+    struct Heard: Equatable {
+        /// It reported its access point off (again).
+        var wifiOff = false
+        var linkDropped = false
+    }
+
+    /// The iPhone joins by itself (the network is saved on it). Someone joining by hand in
+    /// Settings can take minutes, so then there's no deadline.
+    var autoJoin: Bool
+    /// The Bluetooth link was up when the wait began. Some bodies close it as their Wi-Fi
+    /// comes up; for them a missing link means nothing.
+    var watchLink: Bool
+
+    /// Nil to keep waiting, or why to wake the camera again.
+    func check(waited: TimeInterval, heard: Heard) -> WakeAgain? {
+        if heard.wifiOff { return .wifiOff }
+        if heard.linkDropped && watchLink { return .linkDropped }
+        if autoJoin && waited > Self.answerWindow { return .noAnswer }
+        return nil
+    }
+
+    /// The iPhone is expected to join by itself unless the network is new to it, or two waits
+    /// in a row ran out (it may have been removed from the iPhone).
+    static func expectsAutoJoin(joinPending: Bool, missedAnswers: Int) -> Bool {
+        !joinPending && missedAnswers < 2
     }
 }
