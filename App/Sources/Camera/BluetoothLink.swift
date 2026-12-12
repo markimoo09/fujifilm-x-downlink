@@ -59,7 +59,7 @@ final class BluetoothLink: NSObject {
             case .unauthorized: return "Darkslide isn't allowed to use Bluetooth. Turn it on in Settings → Darkslide."
             case .unsupported: return "This iPhone doesn't support Bluetooth LE."
             case .timeout(let what): return "Timed out \(what)."
-            case .notFound: return "Couldn't find the camera over Bluetooth. Make sure it's on and its Bluetooth is on."
+            case .notFound: return "Couldn't find the camera over Bluetooth. Make sure it's on and its Bluetooth is on. If you paired it with another phone since, pair again here."
             case .disconnected: return "The camera's Bluetooth disconnected."
             case .missing(let what): return "The camera didn't offer \(what)."
             case .rejected(let why): return why
@@ -270,12 +270,11 @@ final class BluetoothLink: NSObject {
                 Log.shared.info("Direct Bluetooth connect failed (\(error.localizedDescription)); scanning instead")
             }
         }
-        // Otherwise find it by its advertisement. Also covers a camera whose Bluetooth
-        // identity changed, matched by name.
+        // Otherwise find it by its advertisement. Only the exact camera we paired with
+        // counts: matching by name would let any nearby device calling itself "X-M5"
+        // receive the pairing token or hand us a Wi-Fi network to join.
         if !connected {
-            let (found, _) = try await scan(timeout: 20) { p, _ in
-                p.identifier == saved.peripheralID || (p.name != nil && p.name == saved.name)
-            }
+            let (found, _) = try await scan(timeout: 20) { p, _ in p.identifier == saved.peripheralID }
             try await connect(found, timeout: 15)
         }
         try await discoverEverything()
