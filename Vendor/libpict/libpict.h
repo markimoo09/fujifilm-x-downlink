@@ -22,6 +22,10 @@ extern "C" {
 // 1mb default buffer size
 #define PTP_DEFAULT_SIZE 1000000
 
+// Darkslide: upper bound on bytes accepted for a single transaction from the network.
+// Downloads use 1MB partial-object chunks, so this is far above any legitimate reply.
+#define PTP_MAX_RECEIVE_SIZE (64 * 1024 * 1024)
+
 /// @brief Library errors, not PTP return codes
 enum PtpRuntimeError {
 	PTP_OK = 0,

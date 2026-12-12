@@ -129,7 +129,7 @@ int fuji_get_property_descriptors(struct PtpRuntime *r) {
 	cmd.param_length = 0;
 	ptp_mutex_lock(r);
 	int rc = ptp_send(r, &cmd);
-	fuji_register_device_info(r, &r->priv->prop_desc_list);
+	if (rc == 0) rc = fuji_register_device_info(r, &r->priv->prop_desc_list);
 	ptp_mutex_unlock(r);
 	return rc;
 }
@@ -176,7 +176,18 @@ int fuji_get_events(struct PtpRuntime *r) {
 	uint16_t length, code;
 	uint32_t value;
 
+	// Darkslide: clamp the event count to what the payload actually holds
+	unsigned int payload_length = ptp_get_payload_length(r);
+	if (payload_length < 2) {
+		ptp_mutex_unlock(r);
+		return 0;
+	}
 	ptp_read_u16(&ev->length, &length);
+	if (length > (payload_length - 2) / sizeof(struct PtpFujiEventsEntry)) {
+		ptp_verbose_log(r, "Event count %d exceeds payload, clamping\n", length);
+		length = (uint16_t)((payload_length - 2) / sizeof(struct PtpFujiEventsEntry));
+		ev->length = length;
+	}
 
 	ptp_verbose_log(r, "Found %d events\n", ev->length);
 	for (int i = 0; i < ev->length; i++) {
@@ -212,8 +223,8 @@ int fuji_get_events(struct PtpRuntime *r) {
 				for (int y = 0; y < (int)a->length; y++) {
 					// oi.filename will always be DSCF0001.JPG
 					// TODO: Rewrite filename to be indexed
-					rc = app_queue_file_for_download(r, (int)a->data[i]);
-					if (rc) { ptp_mutex_unlock(r); return rc; }
+					rc = app_queue_file_for_download(r, (int)a->data[y]);
+					if (rc) { free(a); ptp_mutex_unlock(r); return rc; }
 				}
 
 				free(a);
@@ -421,16 +432,26 @@ static int fuji_xapp_config_card(struct PtpRuntime *r) {
 	{
 		ptp_mutex_lock(r);
 		rc = ptp_get_prop_value(r, PTP_DPC_FUJI_FilteredObjectHandles_D621);
-		if (rc) return rc;
+		if (rc) { ptp_mutex_unlock(r); return rc; }
 
 		uint32_t n;
 		unsigned int len;
+		size_t payload_length = ptp_get_payload_length(r);
+		if (payload_length < 4) { ptp_mutex_unlock(r); return PTP_IO_ERR; }
 		ptp_read_u32(ptp_get_payload(r), &n);
+		// Darkslide: never trust the count beyond what the payload holds
+		if ((size_t)n > (payload_length - 4) / 4) {
+			ptp_verbose_log(r, "Object handle count %u exceeds payload (%zu bytes)\n", n, payload_length);
+			ptp_mutex_unlock(r);
+			return PTP_IO_ERR;
+		}
 		struct FujiCard *card = fuji_get_card(r);
-		card->n_available_objects = n;
 		if (card->object_handle_list != NULL) free(card->object_handle_list);
-		card->object_handle_list = malloc(sizeof(int) * n); if (card->object_handle_list == NULL) ptp_panic("malloc");
-		ptp_read_uint32_array_s(ptp_get_payload(r), ptp_get_payload(r) + ptp_get_payload_length(r), card->object_handle_list, n, &len);
+		card->object_handle_list = NULL;
+		card->n_available_objects = 0;
+		card->object_handle_list = malloc(sizeof(uint32_t) * ((size_t)n + 1)); if (card->object_handle_list == NULL) ptp_panic("malloc");
+		ptp_read_uint32_array_s(ptp_get_payload(r), ptp_get_payload(r) + payload_length, card->object_handle_list, n, &len);
+		card->n_available_objects = n;
 		ptp_mutex_unlock(r);
 	}
 
@@ -622,6 +643,22 @@ int fuji_setup(struct PtpRuntime *r, const char *client_name) {
 	return 0;
 }
 
+// Darkslide: init response is ~0x44 bytes; anything far bigger is bogus
+#define FUJI_MAX_INIT_RESP 0x1000
+// Zeroed bytes kept after the init response (covers every field of PtpFujiInitResp)
+#define FUJI_INIT_RESP_PAD (sizeof(struct PtpFujiInitResp) + 2)
+
+// Read exactly size bytes from the command socket, or fail
+static int fuji_cmd_read_all(struct PtpRuntime *r, uint8_t *buf, unsigned int size) {
+	unsigned int got = 0;
+	while (got < size) {
+		int x = ptpip_cmd_read(r, buf + got, size - got);
+		if (x <= 0) return PTP_IO_ERR;
+		got += (unsigned int)x;
+	}
+	return 0;
+}
+
 static int ptpip_fuji_connect_handshake_(struct PtpRuntime *r, const char *device_name, struct PtpFujiInitResp *resp) {
 	struct FujiInitPacket *p = (struct FujiInitPacket *)r->data;
 	memset(p, 0, sizeof(struct FujiInitPacket));
@@ -642,10 +679,21 @@ static int ptpip_fuji_connect_handshake_(struct PtpRuntime *r, const char *devic
 	}
 
 	// Read the packet size, then receive the rest
-	int x = ptpip_cmd_read(r, r->data, 4);
-	if (x <= 0) return PTP_IO_ERR;
-	x = ptpip_cmd_read(r, r->data + 4, (int)p->length - 4);
-	if (x <= 0) return PTP_IO_ERR;
+	int rc = fuji_cmd_read_all(r, r->data, 4);
+	if (rc) return rc;
+	uint32_t length;
+	ptp_read_u32(r->data, &length);
+	if (length < 8 || length > FUJI_MAX_INIT_RESP) {
+		ptp_verbose_log(r, "Bad init response length %u\n", length);
+		return PTP_IO_ERR;
+	}
+	// Leave zeroed room after the packet so ptp_fuji_parse_init_struct never reads past it
+	rc = ptp_buffer_resize(r, length + FUJI_INIT_RESP_PAD);
+	if (rc) return rc;
+	p = (struct FujiInitPacket *)r->data;
+	rc = fuji_cmd_read_all(r, r->data + 4, length - 4);
+	if (rc) return rc;
+	memset(r->data + length, 0, FUJI_INIT_RESP_PAD);
 
 	if (p->type != PTPIP_INIT_COMMAND_ACK) {
 		ptp_verbose_log(r, "PTPIP_INIT_FAIL\n");
@@ -680,7 +728,10 @@ static uint8_t *my_add(void *arg, uint8_t *buffer, unsigned int new_len, unsigne
 	int rc = ptp_get_partial_object(i->r, i->handle, old_len, new_len - old_len);
 	if (rc) return NULL;
 
-	memcpy(i->buffer + old_len, ptp_get_payload(i->r), ptp_get_payload_length(i->r));
+	// Darkslide: the camera may send more than asked for; don't copy past the new buffer
+	unsigned int n = ptp_get_payload_length(i->r);
+	if (n > new_len - old_len) n = new_len - old_len;
+	memcpy(i->buffer + old_len, ptp_get_payload(i->r), n);
 	return i->buffer;
 }
 
@@ -708,10 +759,14 @@ static int ptp_get_partial_exif(struct PtpRuntime *r, int handle, unsigned int *
 		.size = max_size,
 	};
 
-	memcpy(temp.buffer, ptp_get_payload(r), ptp_get_payload_length(r));
+	if (temp.buffer == NULL) { ptp_mutex_unlock(r); return PTP_OUT_OF_MEM; }
+	// Darkslide: clamp to the buffer size in case the camera sends more than requested
+	unsigned int got = ptp_get_payload_length(r);
+	if (got > (unsigned int)max_size) got = (unsigned int)max_size;
+	memcpy(temp.buffer, ptp_get_payload(r), got);
 
 	struct ExifParser c = {0};
-	rc = exif_start_raw(&c, temp.buffer, ptp_get_payload_length(r), my_add, &temp);
+	rc = exif_start_raw(&c, temp.buffer, got, my_add, &temp);
 	ptp_verbose_log(r, "exif_start_raw: %d\n", rc);
 
 	if (c.thumb_of == 0 || c.thumb_size == 0) {
@@ -1029,7 +1084,11 @@ int ptp_fuji_get_object_handles(struct PtpRuntime *r, struct PtpArray **a) {
 	return 0;
 }
 
+// Darkslide: a live view JPEG is well under this; reject anything larger
+#define FUJI_MAX_LIVEVIEW_FRAME (16 * 1024 * 1024)
+
 int ptp_fuji_read_liveview_frame(struct PtpRuntime *r, unsigned int *size) {
+	(*size) = 0;
 	if (!r->priv->opened_liveview_sockets) return 0;
 	char buffer[18];
 	int rc = ptpip_video_read(r, buffer, sizeof(buffer));
@@ -1042,15 +1101,20 @@ int ptp_fuji_read_liveview_frame(struct PtpRuntime *r, unsigned int *size) {
 		// fe 7f
 		uint32_t len = 0;
 		ptp_read_u32(buffer, &len);
-		ptp_buffer_resize(r, len);
+		if (len < 18 || len > FUJI_MAX_LIVEVIEW_FRAME) {
+			ptp_error_log(r, "Bad liveview frame length %u", len);
+			return PTP_IO_ERR;
+		}
+		rc = ptp_buffer_resize(r, len);
+		if (rc) return rc;
 		len -= 18; // includes header
-		(*size) = len;
 		unsigned int of = 0;
 		while (len != 0) {
 			rc = ptpip_video_read(r, r->data + of, len);
-			if (rc < 0) break;
+			if (rc < 0) return rc;
 			len -= rc; of += rc;
 		}
+		(*size) = of;
 		rc = 0;
 	} else if (rc == 0) {
 		return 0;

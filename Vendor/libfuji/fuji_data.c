@@ -82,52 +82,75 @@ const char *get_val_name(uint32_t code, uint32_t val) {
 	return NULL;
 }
 
+// Darkslide: true if `need` more bytes fit at offset `of` in a payload of `len` bytes
+#define FUJI_HAS_BYTES(of, need, len) ((size_t)(of) <= (size_t)(len) && (size_t)(len) - (size_t)(of) >= (size_t)(need))
+
 int fuji_register_device_info(struct PtpRuntime *r, struct FujiPropDescList *list) {
 	uint8_t *data = ptp_get_payload(r);
+	size_t payload_length = ptp_get_payload_length(r);
 
-	unsigned int of = 0;
-
-	uint32_t n_entries;
-	of += ptp_read_u32(data + of, &n_entries);
+	size_t of = 0;
 
 	if (list->items != NULL) {
 		for (unsigned int i = 0; i < list->length; i++) {
 			free(list->items[i]);
 		}
 		free(list->items);
+		list->items = NULL;
+	}
+	list->length = 0;
+
+	uint32_t n_entries;
+	if (!FUJI_HAS_BYTES(of, 4, payload_length)) return PTP_RUNTIME_ERR;
+	of += ptp_read_u32(data + of, &n_entries);
+
+	// Each entry is at least 9 bytes (length, code, type, 1 unknown byte)
+	if (n_entries > (payload_length - of) / 9) {
+		ptp_verbose_log(r, "%s: %u entries can't fit in %zu bytes\n", __func__, n_entries, payload_length);
+		return PTP_RUNTIME_ERR;
 	}
 
-	list->length = 0;
-	list->items = malloc(sizeof(struct FujiPropDesc *) * n_entries);
+	list->items = malloc(sizeof(struct FujiPropDesc *) * ((size_t)n_entries + 1));
+	if (list->items == NULL) return PTP_OUT_OF_MEM;
 
 	for (unsigned int i = 0; i < n_entries; i++) {
-		if (of > ptp_get_payload_length(r)) ptp_panic("overflow");
-		unsigned int start_of = of;
+		size_t start_of = of;
 		uint32_t this_length;
 		uint16_t code, type;
+		if (!FUJI_HAS_BYTES(of, 9, payload_length)) goto malformed;
 		of += ptp_read_u32(data + of, &this_length);
 		of += ptp_read_u16(data + of, &code);
 		of += ptp_read_u16(data + of, &type);
 		of += 1; // ???
 
+		// Entry must at least cover its own header and stay inside the payload
+		if (this_length < 9 || !FUJI_HAS_BYTES(start_of, this_length, payload_length)) goto malformed;
+		size_t end_of = start_of + this_length;
+
 		uint32_t default_value;
 		uint16_t n_items;
 
 		if (type == 3 || type == 4) {
+			if (!FUJI_HAS_BYTES(of, 4 + 1 + 2, end_of)) goto malformed;
 			of += ptp_read_u32(data + of, &default_value);
 			of += 1; // ???
 			of += ptp_read_u16(data + of, &n_items);
 		} else if (type == 6) {
+			if (!FUJI_HAS_BYTES(of, 4 + 4 + 1 + 2, end_of)) goto malformed;
 			of += ptp_read_u32(data + of, &default_value);
 			of += ptp_read_u32(data + of, &default_value);
 			of += 1; // ???
 			of += ptp_read_u16(data + of, &n_items);
 		} else {
-			of = start_of + this_length;
+			of = end_of;
 			continue;
 		}
 
+		size_t item_size = (type == 6) ? 4 : 2;
+		if (!FUJI_HAS_BYTES(of, item_size * n_items, end_of)) goto malformed;
+
 		list->items[list->length] = malloc(sizeof(struct FujiPropDesc) + (sizeof(struct PropDescValue) * n_items));
+		if (list->items[list->length] == NULL) return PTP_OUT_OF_MEM;
 		list->items[list->length]->n_items = n_items;
 		list->items[list->length]->code = code;
 
@@ -144,10 +167,14 @@ int fuji_register_device_info(struct PtpRuntime *r, struct FujiPropDescList *lis
 
 		list->length++;
 
-		of = start_of + this_length;
+		of = end_of;
 	}
 
 	return 0;
+
+	malformed:;
+	ptp_verbose_log(r, "%s: malformed property descriptor at offset %zu\n", __func__, of);
+	return PTP_RUNTIME_ERR;
 }
 
 int ptp_fuji_parse_init_struct(struct PtpRuntime *r, struct PtpFujiInitResp *resp) {

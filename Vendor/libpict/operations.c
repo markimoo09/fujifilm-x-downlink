@@ -8,15 +8,19 @@
 #include <libpict.h>
 #include <ptp.h>
 
-static struct PtpArray *dup_uint_array(const uint8_t *buf) {
-	uint32_t length;
-	int of = ptp_read_u32(buf, &length);
+static struct PtpArray *dup_uint_array(const uint8_t *buf, size_t buf_length) {
+	uint32_t length = 0;
+	int of = 0;
+	if (buf_length >= 4) of = ptp_read_u32(buf, &length);
 
-	struct PtpArray *dup = malloc(4 + length * 4);
+	// Darkslide: never trust the count beyond what the payload holds
+	if ((size_t)length > (buf_length - (size_t)of) / 4) length = (uint32_t)((buf_length - (size_t)of) / 4);
+
+	struct PtpArray *dup = malloc(sizeof(struct PtpArray) + (size_t)length * 4);
 	if (dup == NULL) ptp_panic("oom");
 
 	dup->length = length;
-	for (int i = 0; i < length; i++) {
+	for (uint32_t i = 0; i < length; i++) {
 		uint32_t memb = 0;
 		of += ptp_read_u32(buf + of, &memb);
 		dup->data[i] = memb;
@@ -45,7 +49,9 @@ int ptpip_init_command_request(struct PtpRuntime *r, const char *device_name) {
 
 	// Read the packet size, then receive the rest
 	int x = ptpip_cmd_read(r, r->data, 4);
-	if (x < 0) return PTP_IO_ERR;
+	if (x != 4) return PTP_IO_ERR;
+	// Darkslide: p->length now holds the camera's length; bound it before using it
+	if (p->length < 8 || p->length > 0x1000) return PTP_IO_ERR;
 	x = ptpip_cmd_read(r, r->data + 4, p->length - 4);
 	if (x < 0) return PTP_IO_ERR;
 
@@ -159,7 +165,7 @@ int ptp_get_storage_ids(struct PtpRuntime *r, struct PtpArray **a) {
 		return rc;
 	}
 
-	(*a) = dup_uint_array(ptp_get_payload(r));
+	(*a) = dup_uint_array(ptp_get_payload(r), ptp_get_payload_length(r));
 
 	ptp_mutex_unlock(r);
 	
@@ -243,7 +249,7 @@ int ptp_get_object_handles(struct PtpRuntime *r, int id, int format, int in, str
 	int rc = ptp_send(r, &cmd);
 	if (rc) goto end;
 
-	(*a) = dup_uint_array(ptp_get_payload(r));
+	(*a) = dup_uint_array(ptp_get_payload(r), ptp_get_payload_length(r));
 
 	end:;
 	ptp_mutex_unlock(r);

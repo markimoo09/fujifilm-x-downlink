@@ -103,12 +103,15 @@ int ptp_buffer_resize(struct PtpRuntime *r, size_t size) {
 	if (size <= r->data_length) return 0;
 
 	static int extra = 100000;
+	// Darkslide: keep the old buffer (and its length) if realloc fails, and don't overflow data_length
+	if (size > (size_t)UINT32_MAX - extra) return PTP_OUT_OF_MEM;
 	ptp_verbose_log(r, "Extending IO buffer to %X\n", size + extra);
-	r->data = realloc(r->data, size + extra);
-	r->data_length = size + extra;
-	if (r->data == NULL) {
+	uint8_t *data = realloc(r->data, size + extra);
+	if (data == NULL) {
 		return PTP_OUT_OF_MEM;
 	}
+	r->data = data;
+	r->data_length = size + extra;
 
 	return 0;
 }
@@ -264,9 +267,8 @@ int ptp_send_data(struct PtpRuntime *r, const struct PtpCommand *cmd, const void
 
 	// Resize buffer if needed
 	if (length + 50 > r->data_length) {
-		int rc = ptp_buffer_resize(r, length);
-		ptp_mutex_unlock(r);
-		if (rc) return rc;
+		int rc = ptp_buffer_resize(r, length + 50);
+		if (rc) { ptp_mutex_unlock(r); return rc; }
 	}
 
 	// If our command is ignored (we get 0 bytes as a response), try sending the

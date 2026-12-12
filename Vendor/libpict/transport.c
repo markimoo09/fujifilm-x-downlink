@@ -74,6 +74,12 @@ int ptpip_read_packet(struct PtpRuntime *r, int of) {
 
 	struct PtpIpHeader *h = (struct PtpIpHeader *)(r->data + of);
 
+	// Darkslide: a packet must hold its length + type and stay within our receive limit
+	if (h->length < 8 || h->length > PTP_MAX_RECEIVE_SIZE) {
+		ptp_error_log(r, "Bad PTP/IP packet length %u\n", h->length);
+		return PTP_IO_ERR;
+	}
+
 	if (h->length - read == 0) {
 		return read;
 	}
@@ -183,6 +189,13 @@ int ptpusb_read_all_packets(struct PtpRuntime *r) {
 		}
 		read += rc;
 
+		// Darkslide: don't let the peer grow the buffer without bound
+		if (read > PTP_MAX_RECEIVE_SIZE) {
+			ptp_error_log(r, "Received too much data (%d bytes)\n", read);
+			r->data_filled_length = read;
+			return PTP_IO_ERR;
+		}
+
 		if (r->wait_for_response == 0 && read_attempts) {
 			ptp_error_log(r, "Too many attempts, didn't get enough bytes\n");
 			r->data_filled_length = read;
@@ -208,6 +221,13 @@ int ptpusb_read_all_packets(struct PtpRuntime *r) {
 		ptp_read_u32(&c->length, &length);
 		ptp_read_u16(&c->type, &type);
 
+		// Darkslide: a container can't be shorter than its header or larger than we accept
+		if (length < 12 || length > PTP_MAX_RECEIVE_SIZE) {
+			ptp_error_log(r, "Bad container length %u\n", length);
+			r->data_filled_length = read;
+			return PTP_IO_ERR;
+		}
+
 		// First packet is at least read
 		if (read < length) continue;
 
@@ -222,6 +242,11 @@ int ptpusb_read_all_packets(struct PtpRuntime *r) {
 			uint32_t data_length;
 			ptp_read_u32(&c->length, &data_length);
 			ptp_read_u16(&c->type, &type);
+			if (data_length < 12 || data_length > PTP_MAX_RECEIVE_SIZE) {
+				ptp_error_log(r, "Bad response container length %u\n", data_length);
+				r->data_filled_length = read;
+				return PTP_IO_ERR;
+			}
 			if (type != PTP_PACKET_TYPE_RESPONSE) {
 				ptp_error_log(r, "Expected response packet but got %d\n", type);
 				r->data_filled_length = read;

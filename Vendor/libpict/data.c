@@ -53,11 +53,13 @@ int ptp_read_string(const uint8_t *d, char *string, unsigned int max) {
 
 	if (wchr != 0x0) {
 		fprintf(stderr, "PTP String does not have null terminator!\n");
-	} else {
-		string[i] = '\0';
 	}
+	// Darkslide: always terminate, even if the camera's string was truncated or unterminated
+	string[i] = '\0';
 
-	return of;
+	// Darkslide: report the full on-wire size even if we stopped copying early, so the
+	// next field is read from the right offset
+	return 1 + ((int)length * 2);
 }
 
 int ptp_read_uint16_array_s(const uint8_t *bs, uint8_t *be, uint16_t *buf, unsigned int max, unsigned int *length) {
@@ -500,7 +502,7 @@ void *ptp_pack_chdk_upload_file(struct PtpRuntime *r, char *in, char *out, unsig
 
 int ptp_parse_device_info(struct PtpRuntime *r, struct PtpDeviceInfo *di) {
 	uint8_t *b = ptp_get_payload(r);
-	uint8_t *e = b + r->data_length;
+	uint8_t *e = b + ptp_get_payload_length(r); // Darkslide: was r->data_length (12 bytes past the buffer)
 
 	b += ptp_read_u16(b, &di->standard_version);
 	b += ptp_read_u32(b, &di->vendor_ext_id);
