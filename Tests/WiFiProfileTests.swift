@@ -3,12 +3,12 @@ import XCTest
 
 final class WiFiProfileTests: XCTestCase {
     func testProfileDescribesHiddenWPANetwork() throws {
-        let data = WiFiProfile.mobileconfig(ssid: "FUJIFILM-X-M5-4889", password: "a<b&c/\"d'", cameraName: "X-M5")
+        let data = WiFiProfile.mobileconfig(ssid: "FUJIFILM-X-M5-TEST", password: "a<b&c/\"d'", cameraName: "X-M5")
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
         XCTAssertEqual(plist["PayloadType"] as? String, "Configuration")
         let wifi = try XCTUnwrap((plist["PayloadContent"] as? [[String: Any]])?.first)
         XCTAssertEqual(wifi["PayloadType"] as? String, "com.apple.wifi.managed")
-        XCTAssertEqual(wifi["SSID_STR"] as? String, "FUJIFILM-X-M5-4889")
+        XCTAssertEqual(wifi["SSID_STR"] as? String, "FUJIFILM-X-M5-TEST")
         XCTAssertEqual(wifi["Password"] as? String, "a<b&c/\"d'", "special characters survive escaping")
         XCTAssertEqual(wifi["HIDDEN_NETWORK"] as? Bool, true)
         XCTAssertEqual(wifi["EncryptionType"] as? String, "WPA")

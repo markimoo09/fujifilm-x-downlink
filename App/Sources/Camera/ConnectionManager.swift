@@ -73,10 +73,12 @@ final class ConnectionManager {
         bluetooth.clientName = Self.clientName
         bluetooth.onPairingStep = { [weak self] step in self?.pairingStep = step }
         refreshIdlePhase()
+        #if DEBUG
         if defaults.bool(forKey: "darkslide.demoJoinWiFi") {
-            // Screenshot tour only: show the Wi-Fi step without a camera.
-            phase = .joinWiFi(ssid: "FUJIFILM-X-M5-4889", password: "SwBCKHMAQ7yqgIQa")
+            // Screenshot tour only: show the Wi-Fi step without a camera. Fake values.
+            phase = .joinWiFi(ssid: "FUJIFILM-X-M5-DEMO", password: "demo-password")
         }
+        #endif
     }
 
     static var clientName: String { "Darkslide" }
