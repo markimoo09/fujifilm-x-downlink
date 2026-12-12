@@ -1,0 +1,246 @@
+[
+  {
+    "id": "x-m5",
+    "name": "X-M5",
+    "aliases": [
+      "X-M5",
+      "XM5",
+      "FUJIFILM X-M5",
+      "FUJIFILM XM5"
+    ],
+    "year": 2024,
+    "sensor": "APS-C",
+    "image": "x-m5.png"
+  },
+  {
+    "id": "x-t5",
+    "name": "X-T5",
+    "aliases": [
+      "X-T5",
+      "XT5",
+      "FUJIFILM X-T5",
+      "FUJIFILM XT5"
+    ],
+    "year": 2022,
+    "sensor": "APS-C",
+    "image": "x-t5.png"
+  },
+  {
+    "id": "x-t50",
+    "name": "X-T50",
+    "aliases": [
+      "X-T50",
+      "XT50",
+      "FUJIFILM X-T50",
+      "FUJIFILM XT50"
+    ],
+    "year": 2024,
+    "sensor": "APS-C",
+    "image": "x-t50.png"
+  },
+  {
+    "id": "x-s20",
+    "name": "X-S20",
+    "aliases": [
+      "X-S20",
+      "XS20",
+      "FUJIFILM X-S20",
+      "FUJIFILM XS20"
+    ],
+    "year": 2023,
+    "sensor": "APS-C",
+    "image": "x-s20.png"
+  },
+  {
+    "id": "x100vi",
+    "name": "X100VI",
+    "aliases": [
+      "X100VI",
+      "FUJIFILM X100VI"
+    ],
+    "year": 2024,
+    "sensor": "APS-C",
+    "image": "x100vi.png"
+  },
+  {
+    "id": "x-e5",
+    "name": "X-E5",
+    "aliases": [
+      "X-E5",
+      "XE5",
+      "FUJIFILM X-E5",
+      "FUJIFILM XE5"
+    ],
+    "year": 2025,
+    "sensor": "APS-C",
+    "image": "x-e5.png"
+  },
+  {
+    "id": "x-h2",
+    "name": "X-H2",
+    "aliases": [
+      "X-H2",
+      "XH2",
+      "FUJIFILM X-H2",
+      "FUJIFILM XH2"
+    ],
+    "year": 2022,
+    "sensor": "APS-C",
+    "image": "x-h2.png"
+  },
+  {
+    "id": "x-h2s",
+    "name": "X-H2S",
+    "aliases": [
+      "X-H2S",
+      "XH2S",
+      "FUJIFILM X-H2S",
+      "FUJIFILM XH2S"
+    ],
+    "year": 2022,
+    "sensor": "APS-C",
+    "image": "x-h2s.png"
+  },
+  {
+    "id": "x-t30-ii",
+    "name": "X-T30 II",
+    "aliases": [
+      "X-T30 II",
+      "X-T30II",
+      "XT30 II",
+      "XT30II",
+      "FUJIFILM X-T30 II",
+      "FUJIFILM X-T30II",
+      "FUJIFILM XT30 II",
+      "FUJIFILM XT30II"
+    ],
+    "year": 2021,
+    "sensor": "APS-C",
+    "image": "x-t30-ii.png"
+  },
+  {
+    "id": "x-pro3",
+    "name": "X-Pro3",
+    "aliases": [
+      "X-Pro3",
+      "XPro3",
+      "X-PRO3",
+      "XPRO3",
+      "FUJIFILM X-Pro3",
+      "FUJIFILM XPro3",
+      "FUJIFILM X-PRO3",
+      "FUJIFILM XPRO3"
+    ],
+    "year": 2019,
+    "sensor": "APS-C",
+    "image": "x-pro3.png"
+  },
+  {
+    "id": "x-t4",
+    "name": "X-T4",
+    "aliases": [
+      "X-T4",
+      "XT4",
+      "FUJIFILM X-T4",
+      "FUJIFILM XT4"
+    ],
+    "year": 2020,
+    "sensor": "APS-C",
+    "image": "x-t4.png"
+  },
+  {
+    "id": "x-s10",
+    "name": "X-S10",
+    "aliases": [
+      "X-S10",
+      "XS10",
+      "FUJIFILM X-S10",
+      "FUJIFILM XS10"
+    ],
+    "year": 2020,
+    "sensor": "APS-C",
+    "image": "x-s10.png"
+  },
+  {
+    "id": "x-e4",
+    "name": "X-E4",
+    "aliases": [
+      "X-E4",
+      "XE4",
+      "FUJIFILM X-E4",
+      "FUJIFILM XE4"
+    ],
+    "year": 2021,
+    "sensor": "APS-C",
+    "image": "x-e4.png"
+  },
+  {
+    "id": "x100v",
+    "name": "X100V",
+    "aliases": [
+      "X100V",
+      "FUJIFILM X100V"
+    ],
+    "year": 2020,
+    "sensor": "APS-C",
+    "image": "x100v.png"
+  },
+  {
+    "id": "x-t3",
+    "name": "X-T3",
+    "aliases": [
+      "X-T3",
+      "XT3",
+      "FUJIFILM X-T3",
+      "FUJIFILM XT3"
+    ],
+    "year": 2018,
+    "sensor": "APS-C",
+    "image": "x-t3.png"
+  },
+  {
+    "id": "gfx100s-ii",
+    "name": "GFX100S II",
+    "aliases": [
+      "GFX100S II",
+      "GFX100SII",
+      "GFX 100S II",
+      "FUJIFILM GFX100S II",
+      "FUJIFILM GFX100SII",
+      "FUJIFILM GFX 100S II"
+    ],
+    "year": 2024,
+    "sensor": "GFX",
+    "image": "gfx100s-ii.png"
+  },
+  {
+    "id": "gfx100-ii",
+    "name": "GFX100 II",
+    "aliases": [
+      "GFX100 II",
+      "GFX100II",
+      "GFX 100 II",
+      "FUJIFILM GFX100 II",
+      "FUJIFILM GFX100II",
+      "FUJIFILM GFX 100 II"
+    ],
+    "year": 2023,
+    "sensor": "GFX",
+    "image": "gfx100-ii.png"
+  },
+  {
+    "id": "gfx50s-ii",
+    "name": "GFX50S II",
+    "aliases": [
+      "GFX50S II",
+      "GFX50SII",
+      "GFX 50S II",
+      "FUJIFILM GFX50S II",
+      "FUJIFILM GFX50SII",
+      "FUJIFILM GFX 50S II"
+    ],
+    "year": 2021,
+    "sensor": "GFX",
+    "image": "gfx50s-ii.png"
+  }
+]

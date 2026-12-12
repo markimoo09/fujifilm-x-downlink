@@ -21,6 +21,9 @@ targets:
       - path: App/Bridge
       - path: App/Info.plist
         buildPhase: none
+      - path: App/Resources/Cameras
+        buildPhase: resources
+        optional: true
       - path: Vendor/libfuji
         compilerFlags: "-w"
         excludes: ["LICENSE"]

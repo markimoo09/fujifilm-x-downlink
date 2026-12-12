@@ -27,7 +27,8 @@ struct DarkslideApp: App {
                 .environment(connection)
                 .environment(library)
                 .environment(queue)
-                .tint(Theme.emulsion)
+                .tint(.white)
+                .preferredColorScheme(.dark)
                 .onChange(of: connection.connectionGeneration) { _, _ in library.connectionChanged() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { connection.appDidBecomeActive() }

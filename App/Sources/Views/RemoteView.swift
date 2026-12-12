@@ -78,52 +78,58 @@ struct RemoteView: View {
     @State private var remote = RemoteController()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
                 Text("Remote")
-                    .font(Theme.display(40))
-                    .foregroundStyle(Theme.ink)
-                StatusLine()
+                    .font(Theme.model(28))
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                HStack(spacing: 6) {
+                    StatusDot(phase: connection.phase)
+                    Text(connection.phase.isConnected ? (connection.cameraName.isEmpty ? "Connected" : connection.cameraName) : "Not connected")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
 
+            Spacer(minLength: 16)
+
             Viewfinder(remote: remote)
-                .padding(.top, 24)
 
             Text(caption)
-                .font(.footnote)
-                .foregroundStyle(remote.message == nil ? Theme.inkSoft : Theme.alert)
+                .font(.system(size: 14))
+                .foregroundStyle(remote.message == nil ? Theme.tertiary : Theme.alert)
+                .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
+                .padding(.horizontal, 32)
+                .padding(.top, 18)
 
-            Spacer(minLength: 20)
+            Spacer(minLength: 16)
 
             HStack {
-                Button(remote.isLive ? "Stop live view" : "Start live view") {
+                Button(remote.isLive ? "Stop" : "Live view") {
                     remote.isLive ? remote.stop() : remote.start(connection: connection)
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(canStart || remote.isLive ? Theme.ink : Theme.inkSoft)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
-                .background(Theme.sheet, in: Capsule())
-                .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5))
+                .buttonStyle(GlassPillStyle())
                 .disabled(!(canStart || remote.isLive))
+                .opacity(canStart || remote.isLive ? 1 : 0.4)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 ShutterButton(enabled: remote.isLive) { remote.shoot(connection: connection) }
 
-                Text(remote.shots > 0 ? "\(remote.shots) taken" : "")
-                    .font(Theme.edge(16))
-                    .foregroundStyle(Theme.inkSoft)
+                Text(remote.shots > 0 ? "\(remote.shots)" : "")
+                    .font(Theme.figure(20))
+                    .foregroundStyle(Theme.secondary)
+                    .contentTransition(.numericText())
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                    .accessibilityLabel("\(remote.shots) photos taken")
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 24)
             .padding(.bottom, 28)
         }
-        .background(Theme.paper.ignoresSafeArea())
+        .background(Backdrop())
         .onDisappear { remote.stop() }
     }
 
@@ -132,41 +138,45 @@ struct RemoteView: View {
     private var caption: String {
         if let message = remote.message { return message }
         if queue.isRunning { return "Live view is available once the transfer finishes." }
-        if remote.isLive { return "Tap the shutter to take a photo. It is saved to the camera's card." }
-        return "Frame and shoot from the iPhone. Photos are saved to the camera's card."
+        if remote.isLive { return "Photos you take are saved to the camera's card." }
+        return "Frame and shoot from your iPhone."
     }
 }
 
-/// Live view framed like an optical finder: thin frame lines and a rule-of-thirds grid.
+/// Live view framed like an optical finder: corner brackets and thirds ticks.
 private struct Viewfinder: View {
     let remote: RemoteController
 
     var body: some View {
         ZStack {
-            Rectangle().fill(Color.black)
+            Rectangle().fill(Color(hex: 0x0A0A0B))
             if let frame = remote.frame, remote.isLive {
                 Image(uiImage: frame).resizable().scaledToFit()
             } else if remote.isStarting {
                 ProgressView().tint(.white)
             } else {
-                Text("Live view is off")
-                    .font(Theme.display(20))
-                    .foregroundStyle(.white.opacity(0.45))
+                Image(systemName: "camera.aperture")
+                    .font(.system(size: 34, weight: .ultraLight))
+                    .foregroundStyle(Theme.tertiary)
             }
             FrameLines()
-                .stroke(Color.white.opacity(remote.isLive ? 0.35 : 0.18), lineWidth: 0.75)
+                .stroke(Color.white.opacity(remote.isLive ? 0.45 : 0.2), lineWidth: 0.75)
                 .padding(14)
             if remote.isLive {
                 HStack(spacing: 6) {
                     Circle().fill(Theme.alert).frame(width: 6, height: 6)
-                    Text("Live").font(Theme.edge(13)).foregroundStyle(.white.opacity(0.85))
+                    Text("Live").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .glass(in: Capsule())
                 .padding(20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .aspectRatio(3 / 2, contentMode: .fit)
-        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .padding(.horizontal, 8)
     }
 }
 
@@ -174,21 +184,21 @@ private struct FrameLines: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
         let c: CGFloat = 18
-        // Corner brackets.
         for (x, y, dx, dy) in [(rect.minX, rect.minY, 1.0, 1.0), (rect.maxX, rect.minY, -1.0, 1.0),
                                (rect.minX, rect.maxY, 1.0, -1.0), (rect.maxX, rect.maxY, -1.0, -1.0)] {
             p.move(to: CGPoint(x: x + dx * c, y: y))
             p.addLine(to: CGPoint(x: x, y: y))
             p.addLine(to: CGPoint(x: x, y: y + dy * c))
         }
-        // Thirds, as short ticks so the image stays clear.
         for i in 1...2 {
             let x = rect.minX + rect.width * CGFloat(i) / 3
             let y = rect.minY + rect.height * CGFloat(i) / 3
-            p.move(to: CGPoint(x: x, y: rect.minY + rect.height / 3 - 6)); p.addLine(to: CGPoint(x: x, y: rect.minY + rect.height / 3 + 6))
-            p.move(to: CGPoint(x: x, y: rect.minY + 2 * rect.height / 3 - 6)); p.addLine(to: CGPoint(x: x, y: rect.minY + 2 * rect.height / 3 + 6))
-            p.move(to: CGPoint(x: rect.minX + rect.width / 3 - 6, y: y)); p.addLine(to: CGPoint(x: rect.minX + rect.width / 3 + 6, y: y))
-            p.move(to: CGPoint(x: rect.minX + 2 * rect.width / 3 - 6, y: y)); p.addLine(to: CGPoint(x: rect.minX + 2 * rect.width / 3 + 6, y: y))
+            for j in 1...2 {
+                let yy = rect.minY + rect.height * CGFloat(j) / 3
+                let xx = rect.minX + rect.width * CGFloat(j) / 3
+                p.move(to: CGPoint(x: x, y: yy - 5)); p.addLine(to: CGPoint(x: x, y: yy + 5))
+                p.move(to: CGPoint(x: xx - 5, y: y)); p.addLine(to: CGPoint(x: xx + 5, y: y))
+            }
         }
         return p
     }
@@ -201,15 +211,16 @@ private struct ShutterButton: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                Circle().strokeBorder(Theme.ink, lineWidth: 2)
+                Circle().strokeBorder(Color.white.opacity(enabled ? 1 : 0.3), lineWidth: 3)
                 Circle()
-                    .fill(enabled ? Theme.ink : Theme.hairline)
-                    .padding(6)
+                    .fill(Color.white.opacity(enabled ? 1 : 0.15))
+                    .padding(7)
             }
             .frame(width: 78, height: 78)
         }
         .buttonStyle(ShutterPressStyle())
         .disabled(!enabled)
+        .sensoryFeedback(.impact(weight: .medium), trigger: enabled)
         .accessibilityLabel("Shutter")
     }
 }
@@ -217,7 +228,7 @@ private struct ShutterButton: View {
 private struct ShutterPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .scaleEffect(configuration.isPressed ? 0.9 : 1)
             .animation(.snappy(duration: 0.15), value: configuration.isPressed)
     }
 }

@@ -54,6 +54,7 @@ final class TransferQueue {
     }
 
     func start(_ items: [CameraItem]) {
+        Log.shared.info("Transfer requested: \(items.count) photos\(isRunning ? " (already running)" : "")")
         guard !isRunning, !items.isEmpty else { return }
         // Oldest first, so Photos shows them in shooting order.
         entries = items.sorted { ($0.object.captureDate ?? .distantPast, $0.id) < ($1.object.captureDate ?? .distantPast, $1.id) }

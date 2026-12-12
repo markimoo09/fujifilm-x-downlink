@@ -1,69 +1,126 @@
 import SwiftUI
 import UIKit
 
-/// Darkslide's visual language: a darkroom contact sheet.
-///
-/// Photo paper for the background, film base for the photo strips, amber edge print
-/// for frame numbers and star ratings, and a deep emulsion green for actions.
+/// Graphite: a dark, quiet stage for the camera and the photos.
+/// The camera photo is the hero; controls are Liquid Glass floating over content;
+/// colour is reserved for photos, ratings and status.
 enum Theme {
-    // MARK: Color
+    // Surfaces
+    static let base = Color.black
+    static let graphite = Color(hex: 0x24262B)      // the light behind the camera
+    static let raised = Color(hex: 0x141518)        // photo placeholders, fallback cards
 
-    /// Cool, slightly green-grey white, like fiber photo paper. Pure black in dark mode.
-    static let paper = dynamic(light: 0xEEF0EC, dark: 0x000000)
-    /// Raised surfaces sitting on the paper (filter pills, panels).
-    static let sheet = dynamic(light: 0xF8F9F6, dark: 0x16181A)
-    static let ink = dynamic(light: 0x1D2320, dark: 0xECEEEA)
-    static let inkSoft = dynamic(light: 0x5E6762, dark: 0x9AA39E)
-    static let hairline = dynamic(light: 0xD5D9D3, dark: 0x2A2E2C)
-    /// Actions: the Transfer button, active filters, links.
-    static let emulsion = dynamic(light: 0x2E6A4E, dark: 0x6DB08D)
-    /// Film base behind the thumbnails.
-    static let filmBase = dynamic(light: 0x221E1A, dark: 0x1C1915)
-    /// Edge print on the film strip, also used for stars.
-    static let edgePrint = Color(hex: 0xD9A441)
-    static let alert = dynamic(light: 0xB4432F, dark: 0xE07A5F)
+    // Text
+    static let text = Color.white
+    static let secondary = Color.white.opacity(0.62)
+    static let tertiary = Color.white.opacity(0.36)
+    static let hairline = Color.white.opacity(0.10)
 
-    // MARK: Type
+    // Signals
+    static let star = Color(hex: 0xF2C766)
+    static let live = Color(hex: 0x5DD28B)
+    static let working = Color(hex: 0xF5B451)
+    static let alert = Color(hex: 0xFF6A5C)
 
-    /// The camera's name and screen titles: New York, set large and light.
-    static func display(_ size: CGFloat = 40) -> Font { .system(size: size, weight: .regular, design: .serif) }
-    /// Frame numbers and file types printed along the film strip.
-    static func edge(_ size: CGFloat = 13) -> Font { .custom("DINCondensed-Bold", size: size) }
-
-    // MARK: Helpers
-
-    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        Color(UIColor { traits in
-            UIColor(hex: traits.userInterfaceStyle == .dark ? dark : light)
-        })
+    /// Wide, engraved-looking type for the model name and figures, like the badge on a camera's top plate.
+    static func model(_ size: CGFloat) -> Font { .system(size: size, weight: .semibold).width(.expanded) }
+    static func figure(_ size: CGFloat, weight: Font.Weight = .medium) -> Font {
+        .system(size: size, weight: weight).width(.expanded).monospacedDigit()
     }
 }
 
-extension UIColor {
-    convenience init(hex: UInt32) {
-        self.init(red: CGFloat((hex >> 16) & 0xFF) / 255,
-                  green: CGFloat((hex >> 8) & 0xFF) / 255,
-                  blue: CGFloat(hex & 0xFF) / 255,
-                  alpha: 1)
+/// Black with a soft graphite light from the top, so the camera looks lit on a stage.
+struct Backdrop: View {
+    var body: some View {
+        ZStack {
+            Theme.base
+            RadialGradient(colors: [Theme.graphite, Theme.base], center: .init(x: 0.5, y: 0.0), startRadius: 0, endRadius: 560)
+                .opacity(0.9)
+        }
+        .ignoresSafeArea()
     }
 }
 
-extension Color {
-    init(hex: UInt32) { self.init(uiColor: UIColor(hex: hex)) }
+extension View {
+    /// Liquid Glass on iOS 26+, a thin material elsewhere.
+    @ViewBuilder
+    func glass<S: Shape>(in shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
+        if #available(iOS 26.0, *) {
+            let base: Glass = tint.map { Glass.regular.tint($0) } ?? .regular
+            self.glassEffect(interactive ? base.interactive() : base, in: shape)
+        } else {
+            self
+                .background(.ultraThinMaterial, in: shape)
+                .background((tint ?? .clear).opacity(0.35), in: shape)
+                .overlay(shape.stroke(Color.white.opacity(0.14), lineWidth: 0.5))
+        }
+    }
 }
 
-/// Stars as edge print: filled for the rating, nothing for the rest.
-struct EdgeStars: View {
+/// White capsule, black label: the one primary action on a screen.
+struct PrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(isEnabled ? Color.black : Theme.tertiary)
+            .padding(.vertical, 17)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity)
+            .background {
+                if isEnabled {
+                    Capsule().fill(Color.white)
+                } else {
+                    Capsule().fill(Color.clear).glass(in: Capsule())
+                }
+            }
+            .contentShape(Capsule())
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.9 : 1)
+            .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+    }
+}
+
+/// Small glass capsule for secondary actions.
+struct GlassPillStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .glass(in: Capsule(), interactive: true)
+            .contentShape(Capsule())
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+struct Stars: View {
     let rating: Int
     var size: CGFloat = 9
 
     var body: some View {
-        HStack(spacing: 1.5) {
+        HStack(spacing: size * 0.18) {
             ForEach(0..<rating, id: \.self) { _ in
-                Image(systemName: "star.fill").font(.system(size: size, weight: .bold))
+                Image(systemName: "star.fill").font(.system(size: size, weight: .semibold))
             }
         }
-        .foregroundStyle(Theme.edgePrint)
+        .foregroundStyle(Theme.star)
         .accessibilityLabel("\(rating) stars")
+    }
+}
+
+extension UIColor {
+    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+        self.init(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                  blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+    }
+}
+
+extension Color {
+    init(hex: UInt32, opacity: Double = 1) {
+        self.init(uiColor: UIColor(hex: hex, alpha: opacity))
     }
 }

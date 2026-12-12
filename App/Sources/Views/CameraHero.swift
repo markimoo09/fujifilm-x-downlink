@@ -1,45 +1,233 @@
 import SwiftUI
 
-/// Top of the Transfer screen: the camera's name, set large, with one line of status
-/// underneath and, only when needed, a panel telling you the one thing to do next.
-struct CameraHeader: View {
+/// The camera, photographed and lit, with its name and connection state underneath.
+/// Disconnected it sits dim and desaturated; when the connection comes up it develops into colour.
+struct CameraHero: View {
     @Environment(ConnectionManager.self) private var connection
-    @Environment(CameraLibrary.self) private var library
+    @AppStorage("darkslide.preferredModel") private var preferredModel = "x-m5"
+    var compact = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        Group {
+            if compact { row } else { stage }
+        }
+        .animation(.smooth(duration: 0.5), value: connection.phase)
+    }
+
+    /// Connected: one compact row, so the photos get the screen.
+    private var row: some View {
+        HStack(spacing: 16) {
+            CameraPortrait(name: title, lit: connection.phase.isConnected, working: isWorking, width: 104, showsReflection: false)
+                .frame(width: 112, height: 72)
             VStack(alignment: .leading, spacing: 6) {
                 Text(title)
-                    .font(Theme.display(42))
-                    .foregroundStyle(Theme.ink)
+                    .font(Theme.model(24))
+                    .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
+                StatusLine(compact: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+    }
+
+    /// Not connected: the camera on a stage, with what to do next.
+    private var stage: some View {
+        VStack(spacing: 0) {
+            if choosingModel {
+                CameraPicker(selection: $preferredModel)
+            } else {
+                CameraPortrait(name: title, lit: connection.phase.isConnected, working: isWorking, width: 290)
+            }
+            VStack(spacing: 10) {
+                Text(title)
+                    .font(Theme.model(34))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .contentTransition(.opacity)
                 StatusLine()
             }
-            NextStepPanel()
+            .padding(.top, 2)
+            NextStepCard()
+                .padding(.top, 24)
         }
-        .animation(.snappy, value: connection.phase)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Before the first pairing we don't know the model yet, so let the user pick it.
+    private var choosingModel: Bool {
+        connection.savedCamera == nil && connection.cameraName.isEmpty && !connection.phase.isConnected
+            && CameraCatalogue.all.contains { $0.image != nil }
     }
 
     private var title: String {
-        if connection.phase.isConnected { return connection.cameraName }
-        return connection.savedCamera?.name ?? (connection.cameraName.isEmpty ? "Your camera" : connection.cameraName)
+        if connection.phase.isConnected, !connection.cameraName.isEmpty { return connection.cameraName }
+        if let saved = connection.savedCamera?.name { return CameraCatalogue.model(for: saved)?.name ?? saved }
+        if !connection.cameraName.isEmpty { return connection.cameraName }
+        return CameraCatalogue.all.first { $0.id == preferredModel }?.name ?? "Your camera"
+    }
+
+    private var isWorking: Bool { connection.phase.isWorking }
+}
+
+extension ConnectionManager.Phase {
+    var isWorking: Bool {
+        switch self {
+        case .pairing, .wakingCamera, .connecting, .reconnecting, .joinWiFi: return true
+        default: return false
+        }
     }
 }
 
-/// "● Connected" style status with an inline action.
+struct Spotlight: View {
+    let width: CGFloat
+    var lit = true
+
+    var body: some View {
+        Circle()
+            .fill(Color.white.opacity(lit ? 0.11 : 0.05))
+            .frame(width: width * 1.15, height: width * 1.15)
+            .blur(radius: width * 0.22)
+            .allowsHitTesting(false)
+    }
+}
+
+/// Swipe through the catalogue to choose your camera before pairing.
+struct CameraPicker: View {
+    @Binding var selection: String
+    private let models = CameraCatalogue.all.filter { $0.image != nil }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            TabView(selection: $selection) {
+                ForEach(models) { model in
+                    CameraPortrait(name: model.name, lit: true, width: 270, showsSpotlight: false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .tag(model.id)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: 300)
+            .background { Spotlight(width: 270).offset(y: -20) }
+            .sensoryFeedback(.selection, trigger: selection)
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.left")
+                Text("Swipe to choose your camera")
+                Image(systemName: "chevron.right")
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Theme.tertiary)
+            .padding(.bottom, 10)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Camera model")
+    }
+}
+
+/// Product shot on a stage: soft spotlight, contact shadow and a faint floor reflection.
+struct CameraPortrait: View {
+    let name: String
+    var lit: Bool
+    var working = false
+    var width: CGFloat = 290
+    var showsReflection = true
+    var showsSpotlight = true
+
+    @State private var breathe = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let image = CameraCatalogue.image(for: name)
+        let height = image.map { width * $0.size.height / max($0.size.width, 1) } ?? width * 0.62
+
+        VStack(spacing: 0) {
+            ZStack(alignment: .bottom) {
+                // Contact shadow
+                Ellipse()
+                    .fill(Color.black.opacity(0.85))
+                    .frame(width: width * 0.8, height: 14)
+                    .blur(radius: 10)
+                    .offset(y: 6)
+                shot(image, height: height)
+            }
+            if showsReflection, image != nil {
+                shot(image, height: height)
+                    .scaleEffect(x: 1, y: -1)
+                    .mask(LinearGradient(colors: [Color.white.opacity(0.16), .clear],
+                                         startPoint: .top, endPoint: .init(x: 0.5, y: 0.25)))
+                    .frame(height: height * 0.22, alignment: .top)
+                    .clipped()
+                    .padding(.top, 2)
+            }
+        }
+        .background {
+            // Spotlight: a soft pool of light that doesn't take up layout space.
+            if showsSpotlight { Spotlight(width: width, lit: lit).offset(y: -height * 0.05) }
+        }
+        .frame(width: width * 1.2)
+        .saturation(lit ? 1 : 0)
+        .brightness(lit ? 0 : -0.18)
+        .opacity(working && breathe ? 0.6 : 1)
+        .animation(.easeInOut(duration: 1.4), value: lit)
+        .animation(working && !reduceMotion ? .easeInOut(duration: 1.1).repeatForever() : .easeOut(duration: 0.3), value: breathe)
+        .onAppear { breathe = working }
+        .onChange(of: working) { _, now in breathe = now }
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func shot(_ image: UIImage?, height: CGFloat) -> some View {
+        if let image {
+            Image(uiImage: image)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: width, height: height)
+        } else {
+            Image(systemName: "camera.fill")
+                .font(.system(size: width * 0.34, weight: .thin))
+                .foregroundStyle(Color.white.opacity(0.16))
+                .frame(width: width, height: height)
+        }
+    }
+}
+
+/// "● Connected, 11 photos on the card", with the one action that makes sense right now.
 struct StatusLine: View {
     @Environment(ConnectionManager.self) private var connection
     @Environment(CameraLibrary.self) private var library
+    var compact = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            StatusDot(phase: connection.phase)
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(Theme.inkSoft)
-                .lineLimit(2)
-            Spacer(minLength: 8)
+        if compact {
+            HStack(spacing: 6) {
+                StatusDot(phase: connection.phase)
+                    .padding(.leading, -3)
+                Text(text)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
+            }
+        } else {
+            full
+        }
+    }
+
+    private var full: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 8) {
+                StatusDot(phase: connection.phase)
+                Text(text)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .contentTransition(.opacity)
+            }
+            .padding(.horizontal, 24)
             action
         }
     }
@@ -48,7 +236,7 @@ struct StatusLine: View {
         switch connection.phase {
         case .idle: return "Not connected"
         case .needsPairing: return "Not paired yet"
-        case .pairing: return "Pairing over Bluetooth"
+        case .pairing: return "Looking for your camera"
         case .wakingCamera: return "Waking the camera's Wi-Fi"
         case .joinWiFi: return "Waiting for the camera's Wi-Fi"
         case .connecting:
@@ -65,34 +253,17 @@ struct StatusLine: View {
     @ViewBuilder private var action: some View {
         switch connection.phase {
         case .idle:
-            InlineAction("Connect") { connection.connect() }
+            Button("Connect") { connection.connect() }.buttonStyle(GlassPillStyle())
         case .failed:
-            InlineAction("Try again") { connection.connect() }
-        case .connected, .needsPairing, .pairing:
-            EmptyView()
+            Button("Try again") { connection.connect() }.buttonStyle(GlassPillStyle())
+        case .wakingCamera, .connecting, .reconnecting, .joinWiFi:
+            Button("Stop") { connection.disconnect() }
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Theme.tertiary)
+                .buttonStyle(.plain)
         default:
-            InlineAction("Stop", tint: Theme.inkSoft) { connection.disconnect() }
+            EmptyView()
         }
-    }
-}
-
-struct InlineAction: View {
-    let title: String
-    var tint: Color = Theme.emulsion
-    let action: () -> Void
-
-    init(_ title: String, tint: Color = Theme.emulsion, action: @escaping () -> Void) {
-        self.title = title
-        self.tint = tint
-        self.action = action
-    }
-
-    var body: some View {
-        Button(title, action: action)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(tint)
-            .buttonStyle(.plain)
-            .contentShape(Rectangle())
     }
 }
 
@@ -101,90 +272,85 @@ struct StatusDot: View {
     @State private var pulse = false
 
     var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 8, height: 8)
-            .opacity(isWorking && pulse ? 0.25 : 1)
-            .animation(isWorking ? .easeInOut(duration: 0.8).repeatForever() : .default, value: pulse)
-            .onAppear { pulse = true }
-            .accessibilityHidden(true)
-    }
-
-    private var isWorking: Bool {
-        switch phase {
-        case .pairing, .wakingCamera, .connecting, .reconnecting, .joinWiFi: return true
-        default: return false
+        ZStack {
+            if phase.isConnected {
+                Circle().fill(color.opacity(0.35)).frame(width: 14, height: 14).blur(radius: 3)
+            }
+            Circle().fill(color).frame(width: 7, height: 7)
         }
+        .frame(width: 14, height: 14)
+        .opacity(phase.isWorking && pulse ? 0.3 : 1)
+        .animation(phase.isWorking ? .easeInOut(duration: 0.8).repeatForever() : .default, value: pulse)
+        .onAppear { pulse = true }
+        .accessibilityHidden(true)
     }
 
     private var color: Color {
         switch phase {
-        case .connected: return Theme.emulsion
+        case .connected: return Theme.live
         case .failed: return Theme.alert
-        case .idle, .needsPairing: return Theme.hairline
-        default: return Theme.edgePrint
+        case .idle, .needsPairing: return Theme.tertiary
+        default: return Theme.working
         }
     }
 }
 
 /// Shown only when you have to do something: pair, or join the camera's Wi-Fi.
-struct NextStepPanel: View {
+struct NextStepCard: View {
     @Environment(ConnectionManager.self) private var connection
     @State private var copied = false
 
     var body: some View {
         switch connection.phase {
         case .needsPairing, .pairing:
-            Panel {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Pair once over Bluetooth")
-                        .font(.headline)
-                    // A real sequence, so it's numbered.
+            GlassCard {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Pair with your camera")
+                        .font(.system(size: 20, weight: .semibold))
                     StepList(steps: [
-                        "Turn on the camera.",
-                        "Open Network/USB Setting → Bluetooth/Smartphone Setting → Pairing Registration.",
-                        "Tap Pair below, then accept the prompt on this iPhone.",
+                        "Turn the camera on.",
+                        "Open Network/USB Setting, then Bluetooth/Smartphone Setting, then Pairing Registration.",
+                        "Tap Pair and accept the prompt on this iPhone.",
                     ])
                     if connection.phase == .pairing {
                         HStack(spacing: 10) {
-                            ProgressView()
-                            Text("Looking for the camera").font(.subheadline).foregroundStyle(Theme.inkSoft)
+                            ProgressView().tint(.white)
+                            Text("Searching nearby").font(.system(size: 15)).foregroundStyle(Theme.secondary)
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                     } else {
-                        Button { connection.pair() } label: {
-                            Text("Pair").frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(FilledButtonStyle())
+                        Button("Pair") { connection.pair() }
+                            .buttonStyle(PrimaryButtonStyle())
                     }
                 }
             }
         case .joinWiFi(let ssid, let password):
-            Panel {
-                VStack(alignment: .leading, spacing: 14) {
+            GlassCard {
+                VStack(alignment: .leading, spacing: 16) {
                     Text("Join the camera's Wi-Fi")
-                        .font(.headline)
-                    Text("In Settings → Wi-Fi, choose this network. Your iPhone remembers it, so this only happens once.")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.inkSoft)
+                        .font(.system(size: 20, weight: .semibold))
+                    Text("Open Settings, then Wi-Fi, and choose this network. Your iPhone remembers it, so you only do this once.")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     VStack(spacing: 0) {
                         CredentialRow(label: "Network", value: ssid)
                         if let password {
-                            Divider().overlay(Theme.hairline)
+                            Rectangle().fill(Theme.hairline).frame(height: 0.5).padding(.leading, 16)
                             CredentialRow(label: "Password", value: password) {
                                 Button(copied ? "Copied" : "Copy") {
                                     UIPasteboard.general.string = password
-                                    copied = true
+                                    withAnimation { copied = true }
                                 }
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Theme.emulsion)
+                                .buttonStyle(GlassPillStyle())
                             }
                         }
                     }
-                    .background(Theme.paper, in: RoundedRectangle(cornerRadius: 12))
-                    Text("Darkslide connects as soon as you're back.")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.inkSoft)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    Text("Darkslide connects as soon as you come back.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.tertiary)
                 }
             }
         default:
@@ -193,16 +359,17 @@ struct NextStepPanel: View {
     }
 }
 
-struct Panel<Content: View>: View {
+struct GlassCard<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
         content
-            .padding(18)
+            .foregroundStyle(Theme.text)
+            .padding(22)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.sheet, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
-            .transition(.opacity.combined(with: .move(edge: .top)))
+            .glass(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .padding(.horizontal, 16)
+            .transition(.opacity.combined(with: .scale(scale: 0.97)))
     }
 }
 
@@ -210,16 +377,18 @@ struct StepList: View {
     let steps: [String]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 14) {
                     Text("\(i + 1)")
-                        .font(Theme.display(17))
-                        .foregroundStyle(Theme.emulsion)
-                        .frame(width: 14, alignment: .leading)
+                        .font(Theme.figure(13, weight: .semibold))
+                        .foregroundStyle(Color.black)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Color.white.opacity(0.9)))
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
                     Text(step)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.ink)
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -240,31 +409,14 @@ struct CredentialRow<Trailing: View>: View {
 
     var body: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(.caption).foregroundStyle(Theme.inkSoft)
-                Text(value).font(.body.weight(.medium)).foregroundStyle(Theme.ink).textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label).font(.system(size: 12)).foregroundStyle(Theme.tertiary)
+                Text(value).font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.text).textSelection(.enabled)
             }
             Spacer()
             trailing
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-}
-
-/// Deep green, full-width, continuous corners.
-struct FilledButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.headline)
-            .foregroundStyle(isEnabled ? Color.white : Theme.inkSoft)
-            .padding(.vertical, 16)
-            .padding(.horizontal, 20)
-            .background(isEnabled ? Theme.emulsion : Theme.hairline, in: Capsule())
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 }

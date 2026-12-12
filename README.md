@@ -8,6 +8,13 @@ It's built on [libfuji](https://github.com/petabyt/libfuji) and libpict by Danie
 libraries behind the Android app [Fudge](https://github.com/petabyt/fudge). The C code is compiled straight into
 the app; the iPhone parts are written in Swift.
 
+<p>
+  <img src="docs/screenshots/1-pair.png" width="200" alt="First run: choose your camera and pair">
+  <img src="docs/screenshots/2-connected.png" width="200" alt="Connected: filtered photos ready to transfer">
+  <img src="docs/screenshots/4-lightbox.png" width="200" alt="Lightbox">
+  <img src="docs/screenshots/5-remote.png" width="200" alt="Remote shooting">
+</p>
+
 ## Install on your iPhone (free, no paid developer account)
 
 1. Open `Darkslide.xcodeproj` in Xcode.
@@ -50,7 +57,8 @@ Settings → **Connection log** shows everything the camera library said. The sh
 | `App/Sources/Views` | SwiftUI screens |
 | `App/Bridge` | C glue between libfuji and Swift |
 | `Vendor` | Unmodified libfuji + libpict sources (see `Vendor/VERSIONS.md`) |
-| `Tools` | Mac smoke test and the vcam camera-simulator scripts |
+| `Tools` | Mac smoke test, vcam camera-simulator scripts, UI test and screenshot runners |
+| `App/Resources/Cameras` | Cut-out camera photos, the model catalogue and photo credits |
 
 ## Development
 
@@ -61,3 +69,8 @@ Settings → **Connection log** shows everything the camera library said. The sh
   - `Tools/vcam.sh <folder-with-DCIM> xapp` starts a simulated X-T5. In the app, set **Settings → Camera address** to `127.0.0.1`.
   - `Tools/smoketest.sh 127.0.0.1 xapp` tests the C bridge from the Mac.
   - `Tools/run-uitests.sh <folder> <simulator-udid>` runs the full UI flow, restarting the camera partway through.
+  - `Tools/screenshots.sh <folder> <simulator-udid>` walks through every screen and saves screenshots to `docs/screenshots`.
+- Camera photos live in `App/Resources/Cameras` with `catalogue.json` (model names and the aliases cameras report).
+  They come from Wikimedia Commons; authors and licences are in `App/Resources/Cameras/CREDITS.md`, which the app
+  also shows under Settings → Camera photo credits. Several are CC BY-SA, so keep the credits with the images.
+- The vendored C libraries carry local hardening patches (marked `// Darkslide:`); see `Vendor/VERSIONS.md`.

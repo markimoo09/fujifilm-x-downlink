@@ -68,7 +68,18 @@ final class CameraLibrary {
 
     /// What the Transfer button will send.
     var toTransfer: [CameraItem] {
-        skipAlreadyTransferred ? matching.filter { !$0.alreadyTransferred } : matching
+        let base = skipAlreadyTransferred ? matching.filter { !$0.alreadyTransferred } : matching
+        return base.filter { !excluded.contains($0.object.stableKey) }
+    }
+
+    /// Photos the user tapped to leave out of this transfer.
+    var excluded: Set<String> = []
+
+    func isExcluded(_ item: CameraItem) -> Bool { excluded.contains(item.object.stableKey) }
+
+    func toggleExcluded(_ item: CameraItem) {
+        let key = item.object.stableKey
+        if excluded.contains(key) { excluded.remove(key) } else { excluded.insert(key) }
     }
 
     // MARK: Scanning
@@ -77,6 +88,7 @@ final class CameraLibrary {
     func connectionChanged() {
         guard connection.phase.isConnected, connection.connectionGeneration != lastGeneration else { return }
         lastGeneration = connection.connectionGeneration
+        thumbAttempts.removeAll()
         scheduleScan(forceRecount: true)
     }
 
@@ -88,6 +100,7 @@ final class CameraLibrary {
     func rescan() {
         items.removeAll()
         thumbs.removeAllObjects()
+        thumbAttempts.removeAll()
         scheduleScan(forceRecount: true)
     }
 
@@ -258,18 +271,67 @@ final class CameraLibrary {
 
     func thumbnail(for item: CameraItem) -> UIImage? { thumbs.object(forKey: NSNumber(value: item.id)) }
 
+    private var thumbAttempts: [UInt32: Int] = [:]
+
     func loadThumbnail(for item: CameraItem) {
         let handle = item.id
-        guard thumbs.object(forKey: NSNumber(value: handle)) == nil, !thumbLoading.contains(handle), connection.session != nil else { return }
+        guard thumbs.object(forKey: NSNumber(value: handle)) == nil, !thumbLoading.contains(handle),
+              connection.session != nil, thumbAttempts[handle, default: 0] < 3 else { return }
         thumbLoading.insert(handle)
+        thumbAttempts[handle, default: 0] += 1
         Task {
-            defer { thumbLoading.remove(handle) }
-            guard let data = try? await connection.withSession(retries: 0, { try await $0.thumbnail(handle: handle) }),
-                  let image = UIImage(data: data) else { return }
-            thumbs.setObject(image, forKey: NSNumber(value: handle))
-            // Nudge observers.
-            if let i = items.firstIndex(where: { $0.id == handle }) { items[i] = items[i] }
+            var image: UIImage?
+            do {
+                if let data = try await connection.withSession(retries: 0, { try await $0.thumbnail(handle: handle) }) {
+                    image = UIImage(data: data)
+                }
+            } catch {
+                Log.shared.verbose("Thumbnail \(handle) failed: \(error)")
+            }
+            thumbLoading.remove(handle)
+            if let image {
+                thumbs.setObject(image, forKey: NSNumber(value: handle))
+                // Nudge observers.
+                if let i = items.firstIndex(where: { $0.id == handle }) { items[i] = items[i] }
+            } else if let current = items.first(where: { $0.id == handle }) {
+                // The camera can be busy (a scan, a reconnect); try again shortly.
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                loadThumbnail(for: current)
+            }
         }
+    }
+
+    // MARK: Previews
+
+    private var previews = NSCache<NSString, UIImage>()
+
+    func cachedPreview(for item: CameraItem) -> UIImage? { previews.object(forKey: item.object.stableKey as NSString) }
+
+    /// A phone-sized copy for the lightbox: the camera resizes it for us, then it's kept in Caches.
+    func preview(for item: CameraItem) async -> UIImage? {
+        let key = item.object.stableKey
+        if let hit = previews.object(forKey: key as NSString) { return hit }
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("previews", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = String(key.map { $0.isLetter || $0.isNumber ? $0 : "_" })
+        let file = dir.appendingPathComponent(safe + ".jpg")
+        if let image = UIImage(contentsOfFile: file.path) {
+            previews.setObject(image, forKey: key as NSString)
+            return image
+        }
+        guard item.object.kind == .jpeg || item.object.kind == .heif, connection.session != nil else { return nil }
+        let handle = item.id
+        do {
+            try await connection.withSession(retries: 1) { session in
+                try await session.download(handle: handle, fullSize: false, to: file) { _, _ in }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        guard let image = UIImage(contentsOfFile: file.path) else { return nil }
+        previews.setObject(image, forKey: key as NSString)
+        return image
     }
 
     // MARK: Transfer bookkeeping

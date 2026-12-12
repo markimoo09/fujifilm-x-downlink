@@ -5,93 +5,135 @@ struct TransferView: View {
     @Environment(CameraLibrary.self) private var library
     @Environment(TransferQueue.self) private var queue
     @State private var showingDateRange = false
+    @State private var lightbox: LightboxTarget?
+    @Namespace private var zoom
+
+    private var showsLibrary: Bool { connection.phase.isConnected || !library.items.isEmpty }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                CameraHeader()
-                    .padding(.horizontal, 20)
-                    .padding(.top, 12)
+            VStack(spacing: 0) {
+                CameraHero(compact: showsLibrary)
+                    .padding(.top, showsLibrary ? 0 : 30)
+                    .visualEffect { content, proxy in
+                        // The camera recedes as the photos scroll up over it.
+                        let t = min(max(-proxy.frame(in: .scrollView).minY / 320, 0), 1)
+                        return content
+                            .scaleEffect(1 - t * 0.12, anchor: .bottom)
+                            .opacity(1 - t)
+                            .blur(radius: t * 6)
+                    }
 
-                VStack(alignment: .leading, spacing: 16) {
-                    FilterBar(showingDateRange: $showingDateRange)
-                    SheetSummary()
-                        .padding(.horizontal, 20)
+                if showsLibrary {
+                    LibrarySection(showingDateRange: $showingDateRange, zoom: zoom) { item in
+                        lightbox = LightboxTarget(id: item.id)
+                    }
+                    .padding(.top, 28)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-
-                ContactSheet()
             }
-            .padding(.bottom, 140)
+            .padding(.bottom, 150)
+            .animation(.smooth(duration: 0.5), value: showsLibrary)
         }
         .scrollIndicators(.hidden)
-        .background(Theme.paper.ignoresSafeArea())
+        .background(Backdrop())
         .refreshable { library.rescan() }
-        .safeAreaInset(edge: .bottom) { TransferBar() }
+        .safeAreaInset(edge: .bottom) {
+            if showsLibrary || queue.isRunning { TransferDock().transition(.move(edge: .bottom).combined(with: .opacity)) }
+        }
         .sheet(isPresented: $showingDateRange) { DateRangeSheet() }
+        .fullScreenCover(item: $lightbox) { target in
+            Lightbox(items: library.matching, selection: target.id)
+                .zoomTransition(sourceID: target.id, in: zoom)
+        }
     }
 }
 
-// MARK: - Summary above the contact sheet
+struct LightboxTarget: Identifiable { let id: UInt32 }
 
-private struct SheetSummary: View {
-    @Environment(ConnectionManager.self) private var connection
+// MARK: - Library
+
+private struct LibrarySection: View {
+    @Binding var showingDateRange: Bool
+    let zoom: Namespace.ID
+    let open: (CameraItem) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Header()
+                .padding(.horizontal, 20)
+            FilterBar(showingDateRange: $showingDateRange)
+            Notes()
+                .padding(.horizontal, 20)
+            PhotoGrid(zoom: zoom, open: open)
+                .padding(.top, 4)
+        }
+    }
+}
+
+private struct Header: View {
     @Environment(CameraLibrary.self) private var library
 
     var body: some View {
-        let matching = library.matching.count
-        let already = matching - library.toTransfer.count
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(headline(matching))
-                    .font(Theme.display(24))
-                    .foregroundStyle(Theme.ink)
-                    .contentTransition(.numericText())
-                    .animation(.snappy, value: matching)
-                Spacer()
-                if let progress = progressText {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text(progress)
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(Theme.inkSoft)
+        let n = library.matching.count
+        HStack(alignment: .firstTextBaseline) {
+            Text(headline(n))
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .contentTransition(.numericText(value: Double(n)))
+                .animation(.snappy, value: n)
+            Spacer()
+            if let progress {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini).tint(Theme.secondary)
+                    Text(progress)
                 }
-            }
-
-            if already > 0 {
-                Toggle(isOn: Binding(get: { library.skipAlreadyTransferred }, set: { library.skipAlreadyTransferred = $0 })) {
-                    Text(already == 1 ? "Skip the 1 already on this iPhone" : "Skip the \(already) already on this iPhone")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.inkSoft)
-                }
-                .tint(Theme.emulsion)
-            }
-
-            if library.stoppedEarly && !library.isScanning {
-                InlineAction("Older photos weren't checked. Look further back") { library.scanFurther() }
-            }
-
-            if let error = library.lastError {
-                Text(error).font(.footnote).foregroundStyle(Theme.alert)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.tertiary)
+                .transition(.opacity)
             }
         }
     }
 
     private func headline(_ n: Int) -> String {
-        if n == 0 {
-            if !connection.phase.isConnected && library.items.isEmpty { return "Nothing loaded yet" }
-            return library.isScanning ? "Looking for matches" : "No photos match"
-        }
+        if n == 0 { return library.isScanning ? "Looking for photos" : "No photos match" }
         return n == 1 ? "1 photo matches" : "\(n) photos match"
     }
 
-    private var progressText: String? {
+    private var progress: String? {
         if library.isScanning {
             let p = library.scanProgress
-            return p.total > 0 ? "Reading \(p.done) of \(p.total)" : "Reading the card"
+            return p.total > 0 ? "\(p.done) of \(p.total)" : "Reading card"
         }
-        if library.checkingRatings > 0 { return "Checking ratings, \(library.checkingRatings) left" }
+        if library.checkingRatings > 0 { return "Checking ratings" }
         return nil
+    }
+}
+
+private struct Notes: View {
+    @Environment(CameraLibrary.self) private var library
+
+    var body: some View {
+        let already = library.matching.filter(\.alreadyTransferred).count
+        VStack(alignment: .leading, spacing: 12) {
+            if already > 0 {
+                Toggle(isOn: Binding(get: { library.skipAlreadyTransferred }, set: { library.skipAlreadyTransferred = $0 })) {
+                    Text(already == 1 ? "Skip the 1 already on this iPhone" : "Skip the \(already) already on this iPhone")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.secondary)
+                }
+                .tint(Theme.live)
+            }
+            if library.stoppedEarly && !library.isScanning {
+                Button("Older photos weren't checked. Look further back") { library.scanFurther() }
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .buttonStyle(.plain)
+            }
+            if let error = library.lastError {
+                Text(error).font(.system(size: 13)).foregroundStyle(Theme.alert)
+            }
+        }
     }
 }
 
@@ -109,8 +151,10 @@ struct FilterBar: View {
                 dateMenu
             }
             .padding(.horizontal, 20)
+            .padding(.vertical, 2)
         }
         .scrollIndicators(.hidden)
+        .scrollClipDisabled()
     }
 
     private var ratingMenu: some View {
@@ -131,7 +175,7 @@ struct FilterBar: View {
                 }
             }
         } label: {
-            FilterPill(text: library.filter.ratingSummary, active: !library.filter.ratings.isEmpty, star: true)
+            FilterPill(text: library.filter.ratingSummary, active: !library.filter.ratings.isEmpty, icon: "star.fill")
         }
     }
 
@@ -168,27 +212,29 @@ struct FilterBar: View {
 struct FilterPill: View {
     let text: String
     let active: Bool
-    var star = false
+    var icon: String? = nil
 
     var body: some View {
-        HStack(spacing: 6) {
-            if star {
-                Image(systemName: "star.fill")
+        HStack(spacing: 7) {
+            if let icon {
+                Image(systemName: icon)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(active ? Theme.edgePrint : Theme.inkSoft)
+                    .foregroundStyle(active ? Color(hex: 0xC79A2E) : Theme.tertiary)
             }
             Text(text)
-                .font(.subheadline.weight(.medium))
+                .font(.system(size: 14, weight: .medium))
                 .lineLimit(1)
             Image(systemName: "chevron.down")
                 .font(.system(size: 9, weight: .bold))
-                .opacity(0.6)
+                .opacity(0.45)
         }
-        .foregroundStyle(active ? Theme.paper : Theme.ink)
+        .foregroundStyle(active ? Color.black : Theme.text)
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(active ? Theme.ink : Theme.sheet, in: Capsule())
-        .overlay(Capsule().strokeBorder(active ? Color.clear : Theme.hairline, lineWidth: 0.5))
+        .background {
+            if active { Capsule().fill(Color.white) } else { Capsule().fill(Color.clear).glass(in: Capsule()) }
+        }
+        .contentShape(Capsule())
         .animation(.snappy(duration: 0.2), value: active)
     }
 }
@@ -205,8 +251,6 @@ struct DateRangeSheet: View {
                 DatePicker("From", selection: $from, displayedComponents: .date)
                 DatePicker("To", selection: $to, in: from..., displayedComponents: .date)
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.paper)
             .navigationTitle("Choose dates")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -223,163 +267,162 @@ struct DateRangeSheet: View {
                 if case .range(let f, let t) = library.filter.date { from = f; to = t }
             }
         }
-        .tint(Theme.emulsion)
         .presentationDetents([.medium])
     }
 }
 
-// MARK: - Contact sheet
+// MARK: - Grid
 
-/// The matching photos laid out like a darkroom contact sheet: strips of three frames
-/// on film base, with frame numbers and stars printed along the edge.
-struct ContactSheet: View {
+private struct PhotoGrid: View {
     @Environment(CameraLibrary.self) private var library
     @Environment(TransferQueue.self) private var queue
+    let zoom: Namespace.ID
+    let open: (CameraItem) -> Void
 
-    private let perStrip = 3
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
     var body: some View {
         let items = library.matching
-        LazyVStack(spacing: 10) {
-            if items.isEmpty {
-                FilmStrip(frames: [], perStrip: perStrip, states: [:])
-                    .opacity(0.9)
-                Text(emptyText)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.inkSoft)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 4)
-            } else {
-                let strips = stride(from: 0, to: items.count, by: perStrip).map { Array(items[$0..<min($0 + perStrip, items.count)]) }
-                ForEach(Array(strips.enumerated()), id: \.offset) { _, strip in
-                    FilmStrip(frames: strip, perStrip: perStrip, states: states(for: strip))
+        if items.isEmpty {
+            Text(library.items.isEmpty ? "Photos from the card appear here." : "Try a different rating, type or date.")
+                .font(.system(size: 15))
+                .foregroundStyle(Theme.tertiary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 50)
+        } else {
+            let states = Dictionary(queue.entries.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
+            LazyVGrid(columns: columns, spacing: 2) {
+                ForEach(items) { item in
+                    PhotoCell(item: item, state: states[item.id], excluded: library.isExcluded(item),
+                              toggle: { library.toggleExcluded(item) })
+                        .matchedSource(id: item.id, in: zoom)
+                        .onTapGesture { open(item) }
                 }
             }
         }
     }
-
-    private var emptyText: String {
-        library.items.isEmpty ? "Photos on the card appear here once the camera is connected." : "Try a different rating, type or date."
-    }
-
-    private func states(for strip: [CameraItem]) -> [UInt32: TransferQueue.ItemState] {
-        var out: [UInt32: TransferQueue.ItemState] = [:]
-        for entry in queue.entries where strip.contains(where: { $0.id == entry.id }) { out[entry.id] = entry.state }
-        return out
-    }
 }
 
-struct FilmStrip: View {
-    let frames: [CameraItem]
-    let perStrip: Int
-    let states: [UInt32: TransferQueue.ItemState]
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Sprockets()
-            HStack(spacing: 6) {
-                ForEach(0..<perStrip, id: \.self) { i in
-                    if i < frames.count {
-                        Frame(item: frames[i], state: states[frames[i].id])
-                    } else {
-                        UnexposedFrame()
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-            Sprockets()
-        }
-        .background(Theme.filmBase)
-    }
-}
-
-/// A row of punched sprocket holes; the holes show the paper behind the film.
-struct Sprockets: View {
-    var body: some View {
-        Canvas { ctx, size in
-            let hole = CGSize(width: 7, height: 9)
-            let pitch: CGFloat = 15
-            let count = Int(size.width / pitch)
-            let start = (size.width - CGFloat(count) * pitch) / 2 + (pitch - hole.width) / 2
-            for i in 0..<count {
-                let rect = CGRect(x: start + CGFloat(i) * pitch, y: (size.height - hole.height) / 2, width: hole.width, height: hole.height)
-                ctx.fill(Path(roundedRect: rect, cornerRadius: 1.8), with: .color(Theme.paper))
-            }
-        }
-        .frame(height: 22)
-        .accessibilityHidden(true)
-    }
-}
-
-struct Frame: View {
+struct PhotoCell: View {
     @Environment(CameraLibrary.self) private var library
     let item: CameraItem
     let state: TransferQueue.ItemState?
+    let excluded: Bool
+    let toggle: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Color.black
-                .aspectRatio(3 / 2, contentMode: .fit)
-                .overlay {
-                    if let image = library.thumbnail(for: item) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                            .transition(.opacity)
-                    } else {
-                        Image(systemName: item.object.kind == .video ? "video" : "photo")
-                            .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.25))
-                    }
+        Theme.raised
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image = library.thumbnail(for: item) {
+                    Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
+                } else {
+                    Image(systemName: item.object.kind == .video ? "video" : "photo")
+                        .font(.system(size: 15, weight: .light))
+                        .foregroundStyle(Theme.tertiary)
                 }
-                .clipped()
-                .overlay(alignment: .topTrailing) { badge.padding(5) }
-                .overlay(alignment: .bottom) { progress }
-                .saturation(dimmed ? 0.2 : 1)
-                .opacity(dimmed ? 0.55 : 1)
-                .animation(.easeOut(duration: 0.25), value: library.thumbnail(for: item) != nil)
-                .onAppear { library.loadThumbnail(for: item) }
-
-            EdgePrint(item: item)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
+            }
+            .clipped()
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 34)
+                    .allowsHitTesting(false)
+            }
+            .overlay(alignment: .bottomLeading) { meta.padding(7) }
+            .overlay(alignment: .bottom) { progressBar }
+            .opacity(dimmed ? 0.38 : 1)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityText)
+            .accessibilityAddTraits(.isButton)
+            .overlay(alignment: .topTrailing) { mark.padding(6) }
+            .animation(.easeOut(duration: 0.25), value: library.thumbnail(for: item) != nil)
+            .animation(.snappy(duration: 0.2), value: excluded)
+            .onAppear { library.loadThumbnail(for: item) }
     }
 
-    private var dimmed: Bool { item.alreadyTransferred && state == nil }
+    private var onIPhone: Bool { item.alreadyTransferred && state == nil }
+    private var dimmed: Bool { state == nil && (excluded || (onIPhone && library.skipAlreadyTransferred)) }
 
-    @ViewBuilder private var badge: some View {
+    private var meta: some View {
+        HStack(spacing: 5) {
+            if let r = item.rating, r > 0 { Stars(rating: r, size: 7.5) }
+            if item.object.kind != .jpeg {
+                Text(kindTag)
+                    .font(.system(size: 9, weight: .bold).width(.expanded))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+        }
+        .shadow(color: .black.opacity(0.5), radius: 2)
+    }
+
+    @ViewBuilder private var mark: some View {
         switch state {
         case .done:
-            Image(systemName: "checkmark")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
-                .background(Theme.emulsion, in: Circle())
+            badge("checkmark", fill: Theme.live)
                 .transition(.scale.combined(with: .opacity))
         case .failed:
-            Image(systemName: "exclamationmark")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
-                .background(Theme.alert, in: Circle())
-        case .saving:
+            badge("exclamationmark", fill: Theme.alert)
+        case .saving, .downloading:
             ProgressView().controlSize(.mini).tint(.white)
-        default:
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(.black.opacity(0.4)))
+        case .waiting:
             EmptyView()
+        case nil:
+            if onIPhone {
+                Image(systemName: "iphone")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(.black.opacity(0.45)))
+            } else {
+                Button(action: toggle) {
+                    ZStack {
+                        Circle().fill(excluded ? Color.black.opacity(0.25) : Color.white)
+                        Circle().strokeBorder(Color.white, lineWidth: 1.5)
+                        if !excluded {
+                            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.black)
+                        }
+                    }
+                    .frame(width: 22, height: 22)
+                    .shadow(color: .black.opacity(0.3), radius: 2)
+                    .padding(8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(-8)
+                .sensoryFeedback(.selection, trigger: excluded)
+                .accessibilityLabel(excluded ? "Include in transfer" : "Leave out of transfer")
+            }
         }
     }
 
-    @ViewBuilder private var progress: some View {
+    private func badge(_ symbol: String, fill: Color) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.black)
+            .frame(width: 22, height: 22)
+            .background(Circle().fill(fill))
+    }
+
+    @ViewBuilder private var progressBar: some View {
         if case .downloading(let p) = state {
             GeometryReader { geo in
-                Rectangle()
-                    .fill(Theme.edgePrint)
-                    .frame(width: geo.size.width * p, height: 3)
+                Rectangle().fill(.white)
+                    .frame(width: geo.size.width * p, height: 2.5)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .animation(.linear(duration: 0.2), value: p)
             }
+        }
+    }
+
+    private var kindTag: String {
+        switch item.object.kind {
+        case .raw: return "RAF"
+        case .heif: return "HEIF"
+        case .video: return "MOV"
+        default: return (item.object.filename as NSString).pathExtension.uppercased()
         }
     }
 
@@ -387,152 +430,182 @@ struct Frame: View {
         var parts = [item.object.filename]
         if let r = item.rating, r > 0 { parts.append("\(r) stars") }
         if item.alreadyTransferred { parts.append("already on this iPhone") }
+        if excluded { parts.append("left out") }
         return parts.joined(separator: ", ")
     }
 }
 
-/// Frame number, file type (when it isn't a JPEG) and stars, printed like film edge marks.
-struct EdgePrint: View {
-    let item: CameraItem
+// MARK: - Dock
 
-    var body: some View {
-        HStack(spacing: 5) {
-            Text(frameNumber)
-                .font(Theme.edge(13))
-                .foregroundStyle(Theme.edgePrint.opacity(0.85))
-            if item.object.kind != .jpeg {
-                Text(kindTag)
-                    .font(Theme.edge(11))
-                    .foregroundStyle(Theme.filmBase)
-                    .padding(.horizontal, 3)
-                    .background(Theme.edgePrint.opacity(0.8), in: RoundedRectangle(cornerRadius: 2))
-            }
-            Spacer(minLength: 0)
-            if let rating = item.rating, rating > 0 {
-                EdgeStars(rating: rating, size: 7.5)
-            }
-            if item.alreadyTransferred {
-                Image(systemName: "iphone")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(Theme.edgePrint.opacity(0.7))
-            }
-        }
-        .lineLimit(1)
-        .frame(height: 12)
-    }
-
-    private var frameNumber: String {
-        let n = CameraLibrary.fileNumber(item.object.filename)
-        return n > 0 ? String(n) : item.object.filename
-    }
-
-    private var kindTag: String {
-        switch item.object.kind {
-        case .raw: return "RAF"
-        case .heif: return "HIF"
-        case .video: return "MOV"
-        default: return (item.object.filename as NSString).pathExtension.uppercased()
-        }
-    }
-}
-
-struct UnexposedFrame: View {
-    var body: some View {
-        VStack(spacing: 5) {
-            Rectangle()
-                .fill(Color.white.opacity(0.03))
-                .aspectRatio(3 / 2, contentMode: .fit)
-            Color.clear.frame(height: 12)
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-// MARK: - Transfer bar
-
-/// The one big action. While a transfer runs, the button itself fills up as progress.
-struct TransferBar: View {
+/// The one big action, floating over the photos. While a transfer runs the button itself fills up.
+struct TransferDock: View {
     @Environment(ConnectionManager.self) private var connection
     @Environment(CameraLibrary.self) private var library
     @Environment(TransferQueue.self) private var queue
+    @State private var dismissedSummary: String?
 
     var body: some View {
-        VStack(spacing: 10) {
-            if let note {
-                Text(note)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.inkSoft)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 6)
+        VStack(spacing: 12) {
+            if queue.isRunning && !connection.phase.isConnected {
+                Text("The camera dropped out. Reconnecting, then carrying on.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.secondary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .glass(in: Capsule())
                     .transition(.opacity)
             }
-            if queue.isRunning {
-                running
-            } else {
-                idle
+            if !queue.isRunning, let summary = queue.lastSummary, summary != dismissedSummary {
+                CompletionCard(summary: summary) { withAnimation(.smooth) { dismissedSummary = summary } }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if queue.isRunning { running } else { idle }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 14)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 16)
+        .padding(.top, 20)
+        .padding(.bottom, 6)
         .background {
-            LinearGradient(colors: [Theme.paper.opacity(0), Theme.paper.opacity(0.92), Theme.paper],
-                           startPoint: .top, endPoint: .init(x: 0.5, y: 0.35))
+            LinearGradient(stops: [.init(color: .black.opacity(0), location: 0),
+                                   .init(color: .black.opacity(0.85), location: 0.45),
+                                   .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+                .padding(.top, -30)
                 .ignoresSafeArea()
+                .allowsHitTesting(false)
         }
-        .animation(.snappy, value: queue.isRunning)
-    }
-
-    private var note: String? {
-        if queue.isRunning && !connection.phase.isConnected {
-            return "The camera dropped out. Darkslide is reconnecting and will carry on."
-        }
-        if !queue.isRunning { return queue.lastSummary }
-        return nil
+        .animation(.smooth(duration: 0.35), value: queue.isRunning)
+        .animation(.smooth(duration: 0.35), value: queue.lastSummary)
+        .sensoryFeedback(.success, trigger: queue.lastSummary) { _, new in new != nil }
     }
 
     private var idle: some View {
         let count = library.toTransfer.count
         return Button { queue.start(library.toTransfer) } label: {
             Text(count == 0 ? "Nothing to transfer" : "Transfer \(count) to Photos")
-                .frame(maxWidth: .infinity)
+                .contentTransition(.numericText(value: Double(count)))
         }
-        .buttonStyle(FilledButtonStyle())
+        .buttonStyle(PrimaryButtonStyle())
         .disabled(count == 0 || !connection.phase.isConnected)
+        .animation(.snappy, value: count)
     }
 
     private var running: some View {
         HStack(spacing: 10) {
-            ZStack(alignment: .leading) {
-                Capsule().fill(Theme.emulsion.opacity(0.18))
-                GeometryReader { geo in
-                    Capsule()
-                        .fill(Theme.emulsion)
-                        .frame(width: max(geo.size.height, geo.size.width * queue.overallProgress))
-                        .animation(.easeOut(duration: 0.3), value: queue.overallProgress)
-                }
-                HStack {
-                    Text(queue.statusText.isEmpty ? "Starting" : queue.statusText)
-                    Spacer()
-                    Text("\(Int(queue.overallProgress * 100))%").monospacedDigit()
-                }
-                .font(.headline)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20)
-                .shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
-            }
-            .frame(height: 54)
-            .clipShape(Capsule())
-
+            ProgressCapsule(progress: queue.overallProgress,
+                            title: queue.statusText.isEmpty ? "Starting" : queue.statusText)
             Button { queue.cancel() } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Theme.ink)
-                    .frame(width: 54, height: 54)
-                    .background(Theme.sheet, in: Circle())
-                    .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 0.5))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 56, height: 56)
+                    .glass(in: Circle(), interactive: true)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Stop transfer")
         }
+    }
+}
+
+/// Glass capsule that fills with white as the transfer progresses; the label inverts where the fill passes under it.
+private struct ProgressCapsule: View {
+    let progress: Double
+    let title: String
+
+    var body: some View {
+        ZStack {
+            Capsule().fill(Color.clear).glass(in: Capsule())
+            label.foregroundStyle(Theme.text)
+            ZStack {
+                Capsule().fill(Color.white)
+                label.foregroundStyle(Color.black)
+            }
+            .mask(alignment: .leading) {
+                GeometryReader { geo in
+                    Rectangle().frame(width: max(0, geo.size.width * progress))
+                }
+            }
+            .animation(.easeOut(duration: 0.35), value: progress)
+        }
+        .frame(height: 56)
+        .clipShape(Capsule())
+    }
+
+    private var label: some View {
+        HStack {
+            Text(title).lineLimit(1)
+            Spacer(minLength: 12)
+            Text("\(Int(progress * 100))%").font(Theme.figure(15))
+        }
+        .font(.system(size: 16, weight: .semibold))
+        .padding(.horizontal, 22)
+    }
+}
+
+/// "5 saved to Photos." with the photos fanned out like a small stack of prints.
+private struct CompletionCard: View {
+    @Environment(CameraLibrary.self) private var library
+    @Environment(TransferQueue.self) private var queue
+    @Environment(\.openURL) private var openURL
+    let summary: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        let done = Array(queue.entries.filter { $0.state == .done }.suffix(3).map(\.item))
+        HStack(spacing: 16) {
+            if !done.isEmpty {
+                ZStack {
+                    ForEach(Array(done.enumerated()), id: \.element.id) { i, item in
+                        Group {
+                            if let image = library.thumbnail(for: item) {
+                                Image(uiImage: image).resizable().scaledToFill()
+                            } else {
+                                Theme.raised
+                            }
+                        }
+                        .frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(.white.opacity(0.9), lineWidth: 1.5))
+                        .rotationEffect(.degrees(Double(i - (done.count - 1)) * 9 + 4), anchor: .bottom)
+                        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                    }
+                }
+                .frame(width: 52, height: 48)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(summary)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open Photos") {
+                    if let url = URL(string: "photos-redirect://") { openURL(url) }
+                }
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Theme.secondary)
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Theme.tertiary)
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .glass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+}
+
+// MARK: - iOS 18 zoom transition, when available
+
+extension View {
+    @ViewBuilder func matchedSource(id: some Hashable, in ns: Namespace.ID) -> some View {
+        if #available(iOS 18.0, *) { self.matchedTransitionSource(id: id, in: ns) } else { self }
+    }
+
+    @ViewBuilder func zoomTransition(sourceID: some Hashable, in ns: Namespace.ID) -> some View {
+        if #available(iOS 18.0, *) { self.navigationTransition(.zoom(sourceID: sourceID, in: ns)) } else { self }
     }
 }

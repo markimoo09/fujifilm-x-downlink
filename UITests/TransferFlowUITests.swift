@@ -59,6 +59,9 @@ final class TransferFlowUITests: XCTestCase {
         let enabled = NSPredicate(format: "isEnabled == true")
         expectation(for: enabled, evaluatedWith: transfer)
         waitForExpectations(timeout: 60)
+        // Tapping in the same instant the button enables (right after the reconnect) can be dropped
+        // by SwiftUI; a person can't tap that fast, so give it a beat like a human would.
+        sleep(1)
         transfer.tap()
         allowPhotosIfAsked()
 
