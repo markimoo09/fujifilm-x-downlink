@@ -14,6 +14,8 @@ enum RatingReader {
         var captureDate: Date?
         /// EXIF orientation, 1...8 (1 = upright). nil if the header didn't say.
         var orientation: Int?
+        /// Where the small JPEG thumbnail embedded in the EXIF header sits in the data.
+        var thumbnail: Range<Int>?
     }
 
     enum Outcome: Equatable {
@@ -33,6 +35,7 @@ enum RatingReader {
         var makerRating: Int?
         var date: Date?
         var orientation: Int?
+        var thumbnail: Range<Int>?
 
         var i = 2
         var reachedImageData = false
@@ -55,6 +58,10 @@ enum RatingReader {
                     makerRating = exif.makerRating ?? makerRating
                     date = exif.date ?? date
                     orientation = exif.orientation ?? orientation
+                    if let t = exif.thumbnail {
+                        let base = segStart + 6 // the TIFF header's position in the file
+                        thumbnail = (base + t.lowerBound)..<(base + t.upperBound)
+                    }
                 } else if seg.starts(with: Array("http://ns.adobe.com/xap/1.0/\0".utf8)) {
                     xmpRating = parseXMPRating(seg) ?? xmpRating
                 }
@@ -68,7 +75,7 @@ enum RatingReader {
         }
 
         let rating = (xmpRating ?? exifRating ?? makerRating).map { min(max($0, 0), 5) }
-        return .done(Result(rating: rating, captureDate: date, orientation: orientation))
+        return .done(Result(rating: rating, captureDate: date, orientation: orientation, thumbnail: thumbnail))
     }
 
     // MARK: XMP
@@ -89,7 +96,7 @@ enum RatingReader {
 
     // MARK: EXIF / TIFF
 
-    struct TIFFResult { var rating: Int?; var makerRating: Int?; var date: Date?; var orientation: Int? }
+    struct TIFFResult { var rating: Int?; var makerRating: Int?; var date: Date?; var orientation: Int?; var thumbnail: Range<Int>? }
 
     static func parseTIFF(_ t: [UInt8]) -> TIFFResult {
         var out = TIFFResult()
@@ -107,6 +114,18 @@ enum RatingReader {
                 if let o = r.intValue(type: type, count: count, at: valueOffset), (1...8).contains(o) { out.orientation = o }
             case 0x8769: exifIFD = r.intValue(type: type, count: count, at: valueOffset)
             default: break
+            }
+        }
+
+        // IFD1 follows IFD0 and describes the embedded thumbnail (offsets relative to the TIFF header).
+        if let n = r.u16(Int(ifd0)), let next = r.u32(Int(ifd0) + 2 + Int(n) * 12), next > 0 {
+            var start: Int?, length: Int?
+            r.forEachEntry(ifd: Int(next)) { tag, type, count, valueOffset in
+                if tag == 0x0201 { start = r.intValue(type: type, count: count, at: valueOffset) }
+                if tag == 0x0202 { length = r.intValue(type: type, count: count, at: valueOffset) }
+            }
+            if let start, let length, start > 0, length > 100, start + length <= t.count {
+                out.thumbnail = start..<(start + length)
             }
         }
 

@@ -85,10 +85,6 @@ final class TransferQueue {
         for index in entries.indices {
             if Task.isCancelled { break }
             let item = entries[index].item
-            if TransferLedger.shared.contains(camera: camera, object: item.object) && library.skipAlreadyTransferred {
-                entries[index].state = .done
-                continue
-            }
             statusText = "Transferring \(index + 1) of \(entries.count)"
             var attempts = 0
             while true {

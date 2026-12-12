@@ -24,7 +24,7 @@ struct CameraError: Error, CustomStringConvertible {
 }
 
 /// One file on the camera's card, as reported by the camera.
-struct CameraObject: Hashable, Sendable {
+struct CameraObject: Hashable, Sendable, Codable {
     let handle: UInt32
     let format: UInt16
     let size: UInt32
@@ -124,6 +124,17 @@ final class CameraSession: @unchecked Sendable {
         try await run("Look up photo") { raw in
             let h = ds_handle_at(raw, Int32(index))
             return h <= 0 ? nil : UInt32(h)
+        }
+    }
+
+    /// Every handle on the card, in the camera's order, in one trip through the queue
+    /// (the list is already held locally, so this does no network I/O).
+    func handles(count: Int) async throws -> [UInt32?] {
+        try await run("Look up photos") { raw in
+            (0..<count).map { i in
+                let h = ds_handle_at(raw, Int32(i))
+                return h <= 0 ? nil : UInt32(h)
+            }
         }
     }
 

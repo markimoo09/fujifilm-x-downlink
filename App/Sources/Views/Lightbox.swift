@@ -112,7 +112,7 @@ private struct InfoBar: View {
     let item: CameraItem
 
     var body: some View {
-        let excluded = library.isExcluded(item)
+        let excluded = !library.isSelected(item)
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
@@ -132,9 +132,9 @@ private struct InfoBar: View {
                     .foregroundStyle(Theme.secondary)
             } else {
                 Button {
-                    library.toggleExcluded(item)
+                    library.toggleSelected(item)
                 } label: {
-                    Label(excluded ? "Left out" : "Included", systemImage: excluded ? "circle" : "checkmark.circle.fill")
+                    Label(excluded ? "Select" : "Selected", systemImage: excluded ? "circle" : "checkmark.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(excluded ? Theme.secondary : Color.black)
                         .padding(.horizontal, 14)

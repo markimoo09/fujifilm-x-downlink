@@ -94,3 +94,33 @@ final class RatingCache: @unchecked Sendable {
         if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: url, options: .atomic) }
     }
 }
+
+/// File details (name, size, date) from earlier connections, per camera, so reconnecting
+/// doesn't ask the camera about every photo again. Checked against the camera before use.
+enum ObjectCache {
+    private static func url(camera: String) -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("objects", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = String(camera.map { $0.isLetter || $0.isNumber ? $0 : "_" })
+        return dir.appendingPathComponent((safe.isEmpty ? "camera" : safe) + ".json")
+    }
+
+    static func load(camera: String) -> [UInt32: CameraObject] {
+        guard let data = try? Data(contentsOf: url(camera: camera)),
+              let list = try? JSONDecoder().decode([CameraObject].self, from: data) else { return [:] }
+        return Dictionary(list.map { ($0.handle, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    static func save(_ objects: [UInt32: CameraObject], camera: String) {
+        let list = Array(objects.values)
+        let file = url(camera: camera)
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(list) { try? data.write(to: file, options: .atomic) }
+        }
+    }
+
+    static func forget(camera: String) {
+        try? FileManager.default.removeItem(at: url(camera: camera))
+    }
+}

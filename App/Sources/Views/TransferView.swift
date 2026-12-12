@@ -107,22 +107,12 @@ private struct Notes: View {
     @Environment(CameraLibrary.self) private var library
 
     static func isVisible(_ library: CameraLibrary) -> Bool {
-        library.matching.contains(where: \.alreadyTransferred)
-            || (library.stoppedEarly && !library.isScanning)
+        (library.stoppedEarly && !library.isScanning)
             || library.lastError != nil
     }
 
     var body: some View {
-        let already = library.matching.filter(\.alreadyTransferred).count
         VStack(alignment: .leading, spacing: 12) {
-            if already > 0 {
-                Toggle(isOn: Binding(get: { library.skipAlreadyTransferred }, set: { library.skipAlreadyTransferred = $0 })) {
-                    Text(already == 1 ? "Skip the 1 already on this iPhone" : "Skip the \(already) already on this iPhone")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.secondary)
-                }
-                .tint(Theme.live)
-            }
             if library.stoppedEarly && !library.isScanning {
                 Button("Older photos weren't checked. Look further back") { library.scanFurther() }
                     .font(.system(size: 15, weight: .medium))
@@ -292,8 +282,8 @@ private struct PhotoGrid: View {
             let states = Dictionary(queue.entries.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
             LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(items) { item in
-                    PhotoCell(item: item, state: states[item.id], excluded: library.isExcluded(item),
-                              toggle: { library.toggleExcluded(item) })
+                    PhotoCell(item: item, state: states[item.id], selected: library.isSelected(item),
+                              toggle: { library.toggleSelected(item) })
                         .matchedSource(id: item.id, in: zoom)
                         .onTapGesture { open(item) }
                 }
@@ -306,14 +296,15 @@ struct PhotoCell: View {
     @Environment(CameraLibrary.self) private var library
     let item: CameraItem
     let state: TransferQueue.ItemState?
-    let excluded: Bool
+    let selected: Bool
     let toggle: () -> Void
 
     var body: some View {
+        let slot = library.thumbSlot(for: item)
         Theme.raised
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                if let image = library.thumbnail(for: item) {
+                if let image = slot.image {
                     Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
                 } else {
                     Image(systemName: item.object.kind == .video ? "video" : "photo")
@@ -335,13 +326,14 @@ struct PhotoCell: View {
             .accessibilityLabel(accessibilityText)
             .accessibilityAddTraits(.isButton)
             .overlay(alignment: .topTrailing) { mark.padding(6) }
-            .animation(.easeOut(duration: 0.25), value: library.thumbnail(for: item) != nil)
-            .animation(.snappy(duration: 0.2), value: excluded)
-            .onAppear { library.loadThumbnail(for: item) }
+            .animation(.easeOut(duration: 0.25), value: slot.image != nil)
+            .animation(.snappy(duration: 0.2), value: selected)
+            .onAppear { library.wantThumbnail(for: item) }
+            .onDisappear { library.dropThumbnail(for: item) }
     }
 
     private var onIPhone: Bool { item.alreadyTransferred && state == nil }
-    private var dimmed: Bool { state == nil && (excluded || (onIPhone && library.skipAlreadyTransferred)) }
+    private var dimmed: Bool { false }
 
     private var meta: some View {
         HStack(spacing: 5) {
@@ -369,18 +361,11 @@ struct PhotoCell: View {
         case .waiting:
             EmptyView()
         case nil:
-            if onIPhone {
-                Image(systemName: "iphone")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(.black.opacity(0.45)))
-            } else {
                 Button(action: toggle) {
                     ZStack {
-                        Circle().fill(excluded ? Color.black.opacity(0.25) : Color.white)
+                        Circle().fill(selected ? Color.white : Color.black.opacity(0.25))
                         Circle().strokeBorder(Color.white, lineWidth: 1.5)
-                        if !excluded {
+                        if selected {
                             Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.black)
                         }
                     }
@@ -391,9 +376,8 @@ struct PhotoCell: View {
                 }
                 .buttonStyle(.plain)
                 .padding(-8)
-                .sensoryFeedback(.selection, trigger: excluded)
-                .accessibilityLabel(excluded ? "Include in transfer" : "Leave out of transfer")
-            }
+                .sensoryFeedback(.selection, trigger: selected)
+                .accessibilityLabel(selected ? "Deselect" : "Select")
         }
     }
 
@@ -429,7 +413,7 @@ struct PhotoCell: View {
         var parts = [item.object.filename]
         if let r = item.rating, r > 0 { parts.append("\(r) stars") }
         if item.alreadyTransferred { parts.append("already on this iPhone") }
-        if excluded { parts.append("left out") }
+        if selected { parts.append("selected") }
         return parts.joined(separator: ", ")
     }
 }
@@ -479,7 +463,7 @@ struct TransferDock: View {
     private var idle: some View {
         let count = library.toTransfer.count
         return Button { queue.start(library.toTransfer) } label: {
-            Text(count == 0 ? "Nothing to transfer" : "Transfer \(count) to Photos")
+            Text(count == 0 ? "Select photos to transfer" : "Transfer \(count) to Photos")
                 .contentTransition(.numericText(value: Double(count)))
         }
         .buttonStyle(PrimaryButtonStyle())
