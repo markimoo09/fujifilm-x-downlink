@@ -354,6 +354,8 @@ final class BluetoothLink: NSObject {
             try await legacyHandshake(token: token)
             await subscribe(UUIDs.legacySubscriptions, required: [])
         }
+        // subscribe() stops quietly if the link dropped; don't call a dead link ready.
+        guard peripheral != nil else { throw BTError.disconnected }
         isReady = true
     }
 
@@ -378,6 +380,7 @@ final class BluetoothLink: NSObject {
         try await write(UUIDs.clientName, Self.clientNameBytes(clientName))
         await subscribe(UUIDs.registrationSubscriptions + UUIDs.liveSubscriptions,
                         required: Set(UUIDs.registrationSubscriptions))
+        guard peripheral != nil else { throw BTError.disconnected }
         Log.shared.info("Registered with the camera")
         return ours
     }
@@ -443,6 +446,8 @@ final class BluetoothLink: NSObject {
     }
 
     private func launchWiFi() async throws {
+        // A dropped link has no characteristics either; that's worth a retry, not a "can't".
+        guard peripheral != nil else { throw BTError.disconnected }
         guard characteristics[UUIDs.functionLaunch] != nil else {
             throw BTError.rejected("This camera can't start its Wi-Fi from Bluetooth. Start it from the camera's menu instead (Settings → Connection method).")
         }
@@ -604,6 +609,7 @@ final class BluetoothLink: NSObject {
     private func discoverEverything() async throws {
         guard let p = peripheral else { throw BTError.disconnected }
         servicesLeft = 0
+        if let old = discoveryWaiter { discoveryWaiter = nil; old.cont.resume(throwing: BTError.timeout("superseded discovery")) }
         p.discoverServices(nil)
         let t = token()
         scheduleTimeout(20) { [weak self] in

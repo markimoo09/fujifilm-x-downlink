@@ -46,6 +46,8 @@ enum RatingReader {
             if marker == 0xFF { i += 1; continue }
             if marker == 0xDA || marker == 0xD9 { reachedImageData = true; break } // no more metadata after this
             let length = Int(b[i + 2]) << 8 | Int(b[i + 3])
+            // A length below 2 is corrupt (and would make an inverted range below).
+            guard length >= 2 else { reachedImageData = true; break }
             let segStart = i + 4
             let segEnd = i + 2 + length
             if marker == 0xE1 {

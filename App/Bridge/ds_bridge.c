@@ -36,12 +36,21 @@ struct ds_session {
 // and ptp_panic jumps back to it instead: the session is dropped, the app survives.
 static _Thread_local jmp_buf *tl_recover = NULL;
 
+// After a panic: refuse further I/O, close the sockets, and release any hold this thread
+// still has on the runtime's recursive mutex (the jump skipped libpict's unlocks).
+static void drop_after_panic(struct PtpRuntime *r) {
+    if (r == NULL) return;
+    r->io_kill_switch = 1;
+    ptpip_device_close(r);
+    ptp_mutex_unlock_thread(r);
+}
+
 #define GUARD_BEGIN(s) \
     if ((s) != NULL && (s)->poisoned) return DS_ERR_IO; \
     jmp_buf jb__; jmp_buf *prev__ = tl_recover; \
     if (setjmp(jb__)) { \
         tl_recover = prev__; \
-        if ((s) != NULL) { (s)->poisoned = 1; ptpip_device_close((s)->r); } \
+        if ((s) != NULL) { (s)->poisoned = 1; drop_after_panic((s)->r); } \
         return DS_ERR_IO; \
     } \
     tl_recover = &jb__;
@@ -198,7 +207,7 @@ ds_session *ds_open(const char *ip, int port, int mode, const char *client_name,
         // Leak the half-built session rather than free state libpict may still hold,
         // but close its sockets so the camera sees us go.
         ds_session *half = atomic_exchange(&g_current, NULL);
-        if (half != NULL && half->r != NULL) ptpip_device_close(half->r);
+        if (half != NULL) drop_after_panic(half->r);
         *out_rc = DS_ERR_IO;
         return NULL;
     }
@@ -221,7 +230,7 @@ void ds_close(ds_session *s, int graceful) {
         jmp_buf jb; jmp_buf *prev = tl_recover;
         if (setjmp(jb)) {
             tl_recover = prev;
-            ptpip_device_close(r);
+            drop_after_panic(r);
             if (atomic_load(&g_current) == s) atomic_store(&g_current, NULL);
             return;
         }
@@ -275,8 +284,8 @@ static int ds_get_object_info_impl(ds_session *s, uint32_t handle, ds_object_inf
     memset(&oi, 0, sizeof(oi));
     ptp_mutex_lock(s->r);
     int rc = ptp_get_object_info(s->r, handle, &oi);
-    ptp_mutex_unlock(s->r);
     s->info_handle = rc ? -1 : (int64_t)handle;
+    ptp_mutex_unlock(s->r);
     if (rc) return rc;
     memset(out, 0, sizeof(*out));
     out->handle = handle;
@@ -304,6 +313,9 @@ static int ds_read_partial_impl(ds_session *s, uint32_t handle, uint32_t offset,
         if (n > capacity) n = capacity;
         memcpy(out, ptp_get_payload(s->r), n);
         *out_len = n;
+    } else {
+        // A failed or timed-out read leaves the camera's state unknown: describe it again next time.
+        s->info_handle = -1;
     }
     ptp_mutex_unlock(s->r);
     return rc;
@@ -360,6 +372,7 @@ static int ds_poll_impl(ds_session *s) {
 static int ds_liveview_start_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     ptp_mutex_lock(s->r);
+    s->info_handle = -1;
     int rc = fuji_config_liveview(s->r);
     ptp_mutex_unlock(s->r);
     return rc;
@@ -383,6 +396,7 @@ static int ds_liveview_frame_impl(ds_session *s, const uint8_t **out, uint32_t *
 static int ds_liveview_stop_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     ptp_mutex_lock(s->r);
+    s->info_handle = -1;
     int rc = fuji_end_liveview(s->r);
     if (rc == 0) rc = fuji_config_image_gallery(s->r);
     ptp_mutex_unlock(s->r);
@@ -392,6 +406,7 @@ static int ds_liveview_stop_impl(ds_session *s) {
 static int ds_capture_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     ptp_mutex_lock(s->r);
+    s->info_handle = -1;
     int rc = fuji_capture(s->r);
     ptp_mutex_unlock(s->r);
     return rc;
