@@ -36,7 +36,7 @@ final class ScreenshotTour: XCTestCase {
         XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 30))
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'rating' OR label CONTAINS '★'")).firstMatch.tap()
         app.buttons["4★ and up"].tap()
-        XCTAssertTrue(app.staticTexts["5 photos match"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts["5 photos"].waitForExistence(timeout: 60))
         sleep(6)
         shot(app, "2-connected")
 

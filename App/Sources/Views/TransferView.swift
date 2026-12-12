@@ -57,16 +57,18 @@ private struct LibrarySection: View {
     @Binding var showingDateRange: Bool
     let zoom: Namespace.ID
     let open: (CameraItem) -> Void
+    @Environment(CameraLibrary.self) private var library
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Header()
-                .padding(.horizontal, 20)
+        VStack(alignment: .leading, spacing: 14) {
             FilterBar(showingDateRange: $showingDateRange)
-            Notes()
-                .padding(.horizontal, 20)
-            PhotoGrid(zoom: zoom, open: open)
                 .padding(.top, 4)
+            VStack(alignment: .leading, spacing: 12) {
+                Header()
+                if Notes.isVisible(library) { Notes() }
+            }
+            .padding(.horizontal, 20)
+            PhotoGrid(zoom: zoom, open: open)
         }
     }
 }
@@ -78,8 +80,7 @@ private struct Header: View {
         let n = library.matching.count
         HStack(alignment: .firstTextBaseline) {
             Text(headline(n))
-                .font(.system(size: 26, weight: .semibold))
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(Theme.secondary)
                 .contentTransition(.numericText(value: Double(n)))
                 .animation(.snappy, value: n)
             Spacer()
@@ -88,16 +89,16 @@ private struct Header: View {
                     ProgressView().controlSize(.mini).tint(Theme.secondary)
                     Text(progress)
                 }
-                .font(.system(size: 13))
                 .foregroundStyle(Theme.tertiary)
                 .transition(.opacity)
             }
         }
+        .font(.system(size: 13))
     }
 
     private func headline(_ n: Int) -> String {
-        if n == 0 { return library.isScanning ? "Looking for photos" : "No photos match" }
-        return n == 1 ? "1 photo matches" : "\(n) photos match"
+        if n == 0 { return library.isScanning ? "Looking for photos" : "No photos match these filters" }
+        return n == 1 ? "1 photo" : "\(n) photos"
     }
 
     private var progress: String? {
@@ -112,6 +113,12 @@ private struct Header: View {
 
 private struct Notes: View {
     @Environment(CameraLibrary.self) private var library
+
+    static func isVisible(_ library: CameraLibrary) -> Bool {
+        library.matching.contains(where: \.alreadyTransferred)
+            || (library.stoppedEarly && !library.isScanning)
+            || library.lastError != nil
+    }
 
     var body: some View {
         let already = library.matching.filter(\.alreadyTransferred).count

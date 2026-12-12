@@ -49,7 +49,7 @@ final class TransferFlowUITests: XCTestCase {
         app.buttons["4★ and up"].tap()
 
         // Test card: ratings 0,5,3,4,1,5,2,4,0,5 -> five photos are 4★ or better.
-        XCTAssertTrue(app.staticTexts["5 photos match"].waitForExistence(timeout: 60), "rating filter result wrong")
+        XCTAssertTrue(app.staticTexts["5 photos"].waitForExistence(timeout: 60), "rating filter result wrong")
         attachScreenshot(app, "filtered")
 
         // Pull the rug: restart the camera. The app should notice and reconnect by itself.
