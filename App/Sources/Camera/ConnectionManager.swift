@@ -37,6 +37,8 @@ final class ConnectionManager {
     private(set) var phase: Phase = .idle
     private(set) var session: CameraSession?
     private(set) var cameraName: String = ""
+    /// What to do right now while pairing ("press OK on the camera"), or nil.
+    private(set) var pairingStep: String?
     private(set) var savedCamera: SavedCamera?
     /// Bumped on every successful (re)connect so views can refresh.
     private(set) var connectionGeneration = 0
@@ -69,6 +71,7 @@ final class ConnectionManager {
         fullSizeImages = defaults.object(forKey: "darkslide.fullSize") as? Bool ?? true
         savedCamera = SavedCameraStore.load()
         bluetooth.clientName = Self.clientName
+        bluetooth.onPairingStep = { [weak self] step in self?.pairingStep = step }
         refreshIdlePhase()
     }
 

@@ -236,7 +236,7 @@ struct StatusLine: View {
         switch connection.phase {
         case .idle: return "Not connected"
         case .needsPairing: return "Not paired yet"
-        case .pairing: return "Looking for your camera"
+        case .pairing: return connection.pairingStep ?? "Looking for your camera"
         case .wakingCamera: return "Waking the camera's Wi-Fi"
         case .joinWiFi: return "Waiting for the camera's Wi-Fi"
         case .connecting:

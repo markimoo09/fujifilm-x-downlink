@@ -142,6 +142,11 @@ final class BluetoothLink: NSObject {
     var clientName = "Darkslide"
     /// Called when the camera's Bluetooth link drops.
     var onDisconnect: (() -> Void)?
+    /// What the person should be doing right now during pairing, or nil.
+    var onPairingStep: ((String?) -> Void)?
+
+    /// Confirming on the iPhone and pressing OK on the camera takes people a while.
+    private static let confirmTimeout: TimeInterval = 90
 
     /// Connected, discovered and handshaken: safe to ask for Wi-Fi.
     private(set) var isReady = false
@@ -168,11 +173,15 @@ final class BluetoothLink: NSObject {
                 return true
             }
             Log.shared.info("Found camera over Bluetooth: \(found.name ?? "unnamed")")
+            onPairingStep?("Found it. Connecting…")
+            defer { onPairingStep?(nil) }
             let token = mfg.count >= 7 ? mfg.subdata(in: 3..<7) : nil
             try await connect(found, timeout: 20)
             try await discoverEverything()
 
             let secure = characteristics[UUIDs.pairToken] == nil
+            Log.shared.info(secure ? "Using secure pairing" : "Using token pairing")
+            onPairingStep?("Tap Pair on the iPhone, then press OK on the camera")
             if secure {
                 try await secureHandshake()
             } else {
@@ -291,8 +300,11 @@ final class BluetoothLink: NSObject {
 
     private func legacyHandshake(token: Data) async throws {
         do {
-            try await write(UUIDs.pairToken, token)
-        } catch let e as BTError where e.isPermanent {
+            try await write(UUIDs.pairToken, token, timeout: Self.confirmTimeout)
+        } catch let e as BTError {
+            if case .timeout = e {
+                throw BTError.rejected("The camera wasn't confirmed in time. Start Pairing Registration on the camera again, tap Pair, and press OK on the camera when it asks.")
+            }
             throw e
         } catch {
             throw BTError.rejected("The camera rejected this iPhone. Pair again from the camera's Pairing Registration menu.")
@@ -302,10 +314,10 @@ final class BluetoothLink: NSObject {
 
     private func secureHandshake() async throws {
         // Reading this characteristic makes iOS show its Bluetooth pairing prompt the first time.
-        var status = try await read(UUIDs.secureStatus, timeout: 60)
+        var status = try await read(UUIDs.secureStatus, timeout: Self.confirmTimeout)
         guard status.count == 4 else { throw BTError.rejected("Unexpected pairing reply from the camera.") }
         status[3] = 0x20
-        try await write(UUIDs.secureStatus, status)
+        try await write(UUIDs.secureStatus, status, timeout: Self.confirmTimeout)
         try await write(UUIDs.clientName, Data(clientName.utf8))
     }
 
@@ -420,7 +432,7 @@ final class BluetoothLink: NSObject {
         return String(decoding: trimmed, as: UTF8.self)
     }
 
-    private func write(_ uuid: CBUUID, _ value: Data) async throws {
+    private func write(_ uuid: CBUUID, _ value: Data, timeout: TimeInterval = 10) async throws {
         guard let p = peripheral, let c = characteristics[uuid] else { throw BTError.missing(uuid.uuidString) }
         if !c.properties.contains(.write) {
             p.writeValue(value, for: c, type: .withoutResponse)
@@ -429,7 +441,7 @@ final class BluetoothLink: NSObject {
         if let old = writeWaiters.removeValue(forKey: uuid) { old.cont.resume(throwing: BTError.timeout("superseded write")) }
         p.writeValue(value, for: c, type: .withResponse)
         let t = token()
-        scheduleTimeout(10) { [weak self] in
+        scheduleTimeout(timeout) { [weak self] in
             guard let self, let w = self.writeWaiters[uuid], w.token == t else { return }
             self.writeWaiters[uuid] = nil
             w.cont.resume(throwing: BTError.timeout("writing to the camera"))
