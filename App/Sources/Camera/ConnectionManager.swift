@@ -222,7 +222,15 @@ final class ConnectionManager {
             savedCamera = SavedCameraStore.load() ?? saved
             let joined = await CameraWiFi.tryAutoJoin(ssid: creds.ssid, password: creds.password)
             let waiting: Phase = joined ? .connecting : .joinWiFi(ssid: creds.ssid, password: creds.password)
-            finish(try await openWhenCameraAnswers(showing: waiting, timeout: 180))
+            // The camera switches its Wi-Fi off again if nobody joins within a short while,
+            // and joining by hand takes longer than that. Keep asking it to stay on.
+            finish(try await openWhenCameraAnswers(showing: waiting, timeout: 300) { [weak self] in
+                guard let self else { return }
+                Log.shared.info("Still waiting; asking the camera to keep its Wi-Fi on")
+                do { _ = try await self.bluetooth.wakeWiFi(for: saved) } catch {
+                    Log.shared.info("Couldn't re-wake the camera's Wi-Fi: \(error.localizedDescription)")
+                }
+            })
 
         case .cameraWiFiMenu:
             finish(try await openWhenCameraAnswers(showing: .joinWiFi(ssid: "FUJIFILM-…", password: nil), timeout: 180))
@@ -237,11 +245,17 @@ final class ConnectionManager {
 
     /// Keeps trying until the camera itself answers, showing `waiting` meanwhile (the
     /// network to join, when the iPhone can't join it automatically).
-    private func openWhenCameraAnswers(showing waiting: Phase, timeout: TimeInterval) async throws -> CameraSession {
+    private func openWhenCameraAnswers(showing waiting: Phase, timeout: TimeInterval,
+                                       keepAwake: (() async -> Void)? = nil) async throws -> CameraSession {
         let start = Date()
+        var lastWake = Date()
         var lastError: Error?
         while Date().timeIntervalSince(start) < timeout {
             try Task.checkCancellation()
+            if let keepAwake, Date().timeIntervalSince(lastWake) > 30 {
+                lastWake = Date()
+                await keepAwake()
+            }
             if CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP) {
                 do {
                     return try await openSession()
