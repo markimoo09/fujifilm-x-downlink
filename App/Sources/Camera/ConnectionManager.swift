@@ -466,37 +466,75 @@ final class ConnectionManager {
 
     // MARK: App lifecycle
 
-    /// Leaving the app: say goodbye to the camera properly. A camera left with a session
-    /// that was never closed can refuse new ones until its Bluetooth or power is cycled.
+    /// Leaving the app keeps the camera for as long as iOS lets the app run in the background
+    /// (about 30 s), so a quick look at Photos doesn't cost a reconnect. A few seconds before
+    /// iOS suspends the app it says goodbye to the camera properly: a camera left with a
+    /// session that was never closed can refuse new ones until its Bluetooth or power is cycled.
     ///
     /// Only a live session is closed. Bluetooth and any setup in progress are left alone,
     /// because joining the camera's Wi-Fi by hand means leaving for the Settings app, and
-    /// the camera may switch its Wi-Fi off if Bluetooth goes. Skipped while a transfer
-    /// runs, so it can keep going for as long as iOS allows.
-    func appDidEnterBackground(transferRunning: Bool) {
-        guard !transferRunning, phase == .connected, session != nil else { return }
-        Log.shared.info("App in background: closing the camera session")
-        let app = UIApplication.shared
-        var task = UIBackgroundTaskIdentifier.invalid
-        task = app.beginBackgroundTask(withName: "Close camera session") {
-            app.endBackgroundTask(task); task = .invalid
+    /// the camera may switch its Wi-Fi off if Bluetooth goes. A running transfer keeps its
+    /// session, so it can carry on for as long as iOS allows.
+    func appDidEnterBackground(transferRunning: @escaping () -> Bool) {
+        guard phase == .connected, session != nil, backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Keep the camera connected") { [weak self] in
+            // Out of time sooner than expected: start the goodbye and let iOS suspend the app.
+            guard let self else { return }
+            if !transferRunning() { self.closeForBackground() }
+            self.endBackgroundTask()
         }
-        let closing = session
+        Log.shared.info("App in background: staying connected while iOS allows")
+        backgroundGoodbye = Task { [weak self] in
+            // The goodbye takes a few hundredths of a second; leave it plenty.
+            while !Task.isCancelled, UIApplication.shared.backgroundTimeRemaining > 5 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.backgroundGoodbye = nil
+            if transferRunning() {
+                Log.shared.info("App about to be suspended mid-transfer; keeping the session")
+                self.endBackgroundTask()
+            } else {
+                self.closeForBackground()
+            }
+        }
+    }
+
+    @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    /// Waits in the background, then closes the session just before iOS suspends the app.
+    @ObservationIgnored private var backgroundGoodbye: Task<Void, Never>?
+
+    private func closeForBackground() {
+        backgroundGoodbye?.cancel()
+        backgroundGoodbye = nil
+        guard let s = session else { return endBackgroundTask() }
+        Log.shared.info("App in background: closing the camera session")
         session = nil
         bluetooth.forgetAccessPointState()
         disconnect()
-        self.closing = Task {
-            if let closing {
-                CameraSession.requestCancel()
-                await closing.close(graceful: true)
-                CameraSession.clearCancel()
-            }
-            if task != .invalid { app.endBackgroundTask(task) }
+        closing = Task {
+            CameraSession.requestCancel()
+            await s.close(graceful: true)
+            CameraSession.clearCancel()
+            self.endBackgroundTask()
             self.closing = nil
         }
     }
 
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
     func appDidBecomeActive() {
+        if backgroundGoodbye != nil {
+            // Back before the goodbye: the session is still up.
+            backgroundGoodbye?.cancel()
+            backgroundGoodbye = nil
+            Log.shared.info("Back in the app; still connected")
+        }
+        endBackgroundTask()
         if UserDefaults.standard.bool(forKey: "darkslide.demoJoinWiFi") { return }
         if stayDisconnected { return }
         if session == nil, loop == nil, phase != .needsPairing, phase != .pairing {

@@ -32,7 +32,7 @@ struct DarkslideApp: App {
                 .onChange(of: connection.connectionGeneration) { _, _ in library.connectionChanged() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { connection.appDidBecomeActive() }
-                    if phase == .background { connection.appDidEnterBackground(transferRunning: queue.isRunning) }
+                    if phase == .background { connection.appDidEnterBackground(transferRunning: { [queue] in queue.isRunning }) }
                 }
         }
     }
