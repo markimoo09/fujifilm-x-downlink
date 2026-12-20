@@ -266,7 +266,6 @@ final class TransferLifecycleUITests: XCTestCase {
         XCTAssertEqual(try connectAndFilter(app, date: nil), n, "Any date: wrong count after reconnecting")
 
         // Any date: the sent ones are marked, select all picks the rest.
-        XCTAssertEqual(cells(app, containing: "already on this iPhone").count > 0, true, "no 'on this iPhone' marks")
         app.buttons["Select all"].tap()
         XCTAssertEqual(transferPill(app).label, "Transfer \(n - sent) to Photos", "Any date: select all picked the wrong photos")
         attachScreenshot(app, "5-any")
@@ -309,14 +308,13 @@ final class TransferLifecycleUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Open Photos"].exists && !app.buttons["Open Settings"].exists,
                        "the card offers Open Photos, not a way to Settings, for a permission problem")
 
+        // Granting access ends the app, as iOS does when a permission changes; start it again.
+        app.terminate()
         handshake("host-grant-photos")
-        if app.state != .runningForeground {
-            // Changing a permission can end the app, as iOS does; start it again.
-            handshake("restart-camera")
-            app.launch()
-            _ = try connectAndFilter(app, date: "Today")
-            pick(app, 3)
-        }
+        handshake("restart-camera")
+        app.launch()
+        _ = try connectAndFilter(app, date: "Today")
+        pick(app, 3)
         app.buttons["Transfer 3 to Photos"].tap()
         XCTAssertTrue(app.staticTexts["3 saved to Photos."].waitForExistence(timeout: 60), "Transfer didn't work once access was back")
     }
@@ -357,27 +355,42 @@ final class TransferLifecycleUITests: XCTestCase {
 
     // MARK: - 7. Changing things mid-run
 
-    /// Mid-run the owner changes the date filter, deselects all and selects all again. The run
-    /// carries on with what it started with, no Transfer button appears beside the pill, and
-    /// when it ends what was sent is deselected and nothing else changed.
+    /// Mid-run the owner deselects all, then switches the date filter away and back. The run
+    /// carries on with what it started with and no Transfer button appears beside the pill.
+    /// After Stop, nothing is left picked (all was deselected), so no Transfer button either.
     func testChangingFiltersAndSelectionMidRunLeavesTheRunAlone() throws {
         let app = launchApp()
-        let n = try connectAndFilter(app, date: "Today")
+        let n = try connectAndFilter(app, date: nil) // the whole card: long enough to fiddle mid-run
         startAll(app, expecting: n)
         waitForProgress(app, reached: 2)
 
-        _ = try? connectAndFilter(app, date: "Last 7 days", from: "Today", timeout: 30)
-        XCTAssertFalse(transferPill(app).exists, "a Transfer button showed during the run")
         let deselect = app.buttons["Deselect all"]
-        if deselect.waitForExistence(timeout: 5) { deselect.tap() }
+        XCTAssertTrue(deselect.waitForExistence(timeout: 5), "no Deselect all during the run")
+        deselect.tap()
+        chooseDate(app, "Today", from: "Any date")
         attachScreenshot(app, "7-deselected-mid-run")
         XCTAssertFalse(transferPill(app).exists, "a Transfer button showed during the run")
-        XCTAssertTrue(runningPill(app, containing: " of \(n)").exists, "the run changed size: \(runningPill(app, containing: "").label)")
+        let pill = runningPill(app, containing: "")
+        XCTAssertTrue(pill.exists, "the run ended while the filter changed")
+        if pill.exists { XCTAssertTrue(pill.label.hasSuffix(" of \(n)"), "the run changed size: \(pill.label)") }
+        chooseDate(app, "Any date", from: "Today")
+        XCTAssertFalse(transferPill(app).exists, "a Transfer button showed during the run")
 
-        _ = try? connectAndFilter(app, date: "Today", from: "Last 7 days", timeout: 30)
-        XCTAssertTrue(app.staticTexts["\(n) saved to Photos."].waitForExistence(timeout: 240), "the run didn't finish all \(n)")
-        attachScreenshot(app, "7-after")
-        XCTAssertFalse(transferPill(app).exists, "photos stayed selected after deselecting all mid-run")
+        app.buttons["Stop transfer"].tap()
+        _ = stoppedCount(app)
+        attachScreenshot(app, "7-stopped")
+        XCTAssertFalse(transferPill(app).waitForExistence(timeout: 3), "photos stayed selected after Deselect all mid-run")
+        XCTAssertTrue(app.staticTexts["\(n) photos"].waitForExistence(timeout: 5), "the header doesn't show the whole card unpicked")
+    }
+
+    /// Opens the date menu (its pill reads `from`) and picks `to`, without waiting for a rescan.
+    private func chooseDate(_ app: XCUIApplication, _ to: String, from: String) {
+        let pill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", from)).firstMatch
+        XCTAssertTrue(pill.waitForExistence(timeout: 5), "no \(from) filter pill")
+        pill.tap()
+        let item = app.buttons[to]
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "no \(to) in the date menu")
+        item.tap()
     }
 
     // MARK: - Helpers

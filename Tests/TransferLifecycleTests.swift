@@ -113,4 +113,17 @@ final class TransferLifecycleTests: XCTestCase {
         XCTAssertNil(states[4], "the photo in flight at Stop must get its circle back")
         XCTAssertNil(states[5])
     }
+
+    /// The camera turned off (or out of range) mid-download: libpict reports the socket closed
+    /// by the camera as PTP_CLOSED, -11 (libpict.h). That's a lost link, to be waited out and
+    /// retried, not a failure of the photo. The check says -10 (PTP_COMMAND_IGNORED), so the
+    /// first error after the camera goes away is taken as a plain failure: the transfer spends
+    /// one of its three tries on it ("DSCF1096.JPG: Download: error -11 — retrying"), and a
+    /// thumbnail or scan read gives the photo up instead of reconnecting.
+    func testTheCameraClosingTheConnectionCountsAsALostLink() {
+        XCTAssertTrue(CameraError(code: -11, action: "Download").isConnectionLost,
+                      "PTP_CLOSED (-11) isn't treated as a lost connection")
+        XCTAssertTrue(CameraError(code: -5, action: "Download").isConnectionLost)
+        XCTAssertFalse(CameraError(code: -9, action: "Download").isConnectionLost)
+    }
 }
