@@ -24,8 +24,9 @@ final class LibraryEdgeUITests: XCTestCase {
     /// Each change cancels the scan and chains a new one. Once it's done the count must be the
     /// final filter's (5★, any date: 57), with no "Looking for photos" or "Checking ratings" left.
     func testChangingFiltersQuicklyWhileTheCardIsFirstReadSettlesOnTheRightCount() throws {
+        handshake("restart-camera")
         let app = launchApp()
-        XCTAssertTrue(cameraTitle(app).waitForExistence(timeout: 60), "never connected")
+        XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 90), "never connected")
         let reading = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Reading'")).firstMatch
         let wasReading = reading.waitForExistence(timeout: 20)
         attachScreenshot(app, "c-first-read")
@@ -52,9 +53,7 @@ final class LibraryEdgeUITests: XCTestCase {
     /// offers days from From on, but nothing moves To, so Apply sets "Dec 20 – Dec 19" and the
     /// grid says "No photos match these filters" though the card has photos on all three days.
     func testChooseDatesWithFromMovedPastToStillShowsPhotos() throws {
-        let app = launchApp()
-        XCTAssertTrue(cameraTitle(app).waitForExistence(timeout: 60), "never connected")
-        XCTAssertTrue(app.staticTexts["120 photos"].waitForExistence(timeout: 180), "card not listed")
+        guard let app = launchListed() else { return }
 
         dateMenu(app).tap()
         tapMenuItem(app, "Choose dates…")
@@ -84,9 +83,7 @@ final class LibraryEdgeUITests: XCTestCase {
     /// the filter; the lightbox's photos go with them, and with them its Close button and counter:
     /// a black screen with no way out.
     func testLightboxKeepsItsCloseButtonWhileATransferSavesPhotos() throws {
-        let app = launchApp()
-        XCTAssertTrue(cameraTitle(app).waitForExistence(timeout: 60), "never connected")
-        XCTAssertTrue(app.staticTexts["120 photos"].waitForExistence(timeout: 180), "card not listed")
+        guard let app = launchListed() else { return }
         pickDate(app, "Since last transfer")
         XCTAssertTrue(app.staticTexts["120 photos"].waitForExistence(timeout: 30), "never sent: all 120 are new")
         selectToday(app)
@@ -111,9 +108,7 @@ final class LibraryEdgeUITests: XCTestCase {
     /// Pull to refresh while today's photos are going across: the run carries on and finishes,
     /// and the listing is whole afterwards.
     func testPullToRefreshDuringATransferLetsItFinish() throws {
-        let app = launchApp()
-        XCTAssertTrue(cameraTitle(app).waitForExistence(timeout: 60), "never connected")
-        XCTAssertTrue(app.staticTexts["120 photos"].waitForExistence(timeout: 180), "card not listed")
+        guard let app = launchListed() else { return }
         selectToday(app)
         transferPill(app).tap()
         XCTAssertTrue(app.buttons["Stop transfer"].waitForExistence(timeout: 20), "transfer never started")
@@ -134,9 +129,7 @@ final class LibraryEdgeUITests: XCTestCase {
     /// Today the first saved photo moves "last transfer" to now: the grid empties mid-run and
     /// after Stop there's nothing to pick and no Transfer button.
     func testSinceLastTransferKeepsTheRunsPhotosOnScreenAndPickableAfterStop() throws {
-        let app = launchApp()
-        XCTAssertTrue(cameraTitle(app).waitForExistence(timeout: 60), "never connected")
-        XCTAssertTrue(app.staticTexts["120 photos"].waitForExistence(timeout: 180), "card not listed")
+        guard let app = launchListed() else { return }
         pickDate(app, "Since last transfer")
         XCTAssertTrue(app.staticTexts["120 photos"].waitForExistence(timeout: 30), "never sent: all 120 are new")
         selectToday(app)
@@ -168,9 +161,7 @@ final class LibraryEdgeUITests: XCTestCase {
     /// card changes, as a deletion does on a camera that numbers by position, and the run
     /// downloads by the old handles.
     func testTheCardChangingUnderARunningTransferSavesOnlyThePickedPhotos() throws {
-        let app = launchApp()
-        XCTAssertTrue(cameraTitle(app).waitForExistence(timeout: 60), "never connected")
-        XCTAssertTrue(app.staticTexts["120 photos"].waitForExistence(timeout: 180), "card not listed")
+        guard let app = launchListed() else { return }
         handshake("host-mark")
         selectToday(app)
         transferPill(app).tap()
@@ -203,6 +194,24 @@ final class LibraryEdgeUITests: XCTestCase {
 
     // MARK: Helpers
 
+    /// A fresh camera (vcam holds the door after the previous test's app went away, as the camera
+    /// does after a goodbye, until OK is pressed), the app, and the whole card listed.
+    private func launchListed() -> XCUIApplication? {
+        handshake("restart-camera")
+        let app = launchApp()
+        guard app.buttons["Back"].waitForExistence(timeout: 90) else {
+            attachScreenshot(app, "never-connected-\(name)")
+            XCTFail("never connected")
+            return nil
+        }
+        guard app.staticTexts["120 photos"].waitForExistence(timeout: 180) else {
+            attachScreenshot(app, "not-listed-\(name)")
+            XCTFail("card not listed; headline: \(headline(app))")
+            return nil
+        }
+        return app
+    }
+
     private func launchApp() -> XCUIApplication {
         let app = XCUIApplication()
         addUIInterruptionMonitor(withDescription: "Permissions") { alert in
@@ -226,10 +235,6 @@ final class LibraryEdgeUITests: XCTestCase {
         let deadline = Date().addingTimeInterval(timeout)
         while !FileManager.default.fileExists(atPath: done.path) && Date() < deadline { usleep(200_000) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "host never finished \(name)")
-    }
-
-    private func cameraTitle(_ app: XCUIApplication) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label == 'X-T5' OR label == 'X-M5'")).firstMatch
     }
 
     private func transferPill(_ app: XCUIApplication) -> XCUIElement {
@@ -291,7 +296,7 @@ final class LibraryEdgeUITests: XCTestCase {
 
     /// Opens a compact date picker and taps a day in its calendar, then closes the calendar.
     private func pickDay(_ app: XCUIApplication, picker: XCUIElement, day: String) {
-        picker.tap()
+        if picker.isHittable { picker.tap() } else { picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         let cell = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", day)).firstMatch
         if cell.waitForExistence(timeout: 5) {
             cell.tap()
@@ -299,9 +304,12 @@ final class LibraryEdgeUITests: XCTestCase {
             attachScreenshot(app, "no-day-\(day)")
             XCTFail("couldn't find \(day) in the calendar")
         }
-        // Tap outside the calendar to close it.
-        app.navigationBars["Choose dates"].tap()
-        _ = cell.waitForNonExistence(timeout: 3)
+        // Tap well away from the calendar, low on the sheet, to close it.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.97)).tap()
+        if !cell.waitForNonExistence(timeout: 3) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.55)).tap()
+            _ = cell.waitForNonExistence(timeout: 3)
+        }
     }
 
     private func attachScreenshot(_ app: XCUIApplication, _ name: String) {
