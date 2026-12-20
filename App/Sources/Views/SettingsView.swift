@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(ConnectionManager.self) private var connection
     @Environment(CameraLibrary.self) private var library
+    @Environment(TransferQueue.self) private var queue
     @State private var confirmForget = false
     @State private var confirmReset = false
 
@@ -37,22 +38,37 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
+                    // Changing it disconnects, which would leave the transfer waiting for a
+                    // camera that isn't coming back the same way.
+                    .disabled(queue.isRunning)
                 } header: {
                     Text("Connection")
                 } footer: {
-                    Text(connection.method == .bluetooth
-                         ? "For the X-M5 and other recent cameras. Pair once; after that Downlink wakes the camera's Wi-Fi over Bluetooth."
-                         : "On the camera, open Playback menu → Wireless communication, then join its Wi-Fi network on the iPhone.")
+                    VStack(alignment: .leading, spacing: 6) {
+                        if queue.isRunning {
+                            Text("Stop the transfer to change how Downlink connects.")
+                        }
+                        Text(connection.method == .bluetooth
+                             ? "For the X-M5 and other recent cameras. Pair once; after that Downlink wakes the camera's Wi-Fi over Bluetooth."
+                             : "On the camera, open Playback menu → Wireless communication, then join its Wi-Fi network on the iPhone.")
+                    }
                 }
 
                 if connection.method == .bluetooth {
-                    Section("Paired camera") {
+                    Section {
                         if let cam = connection.savedCamera {
                             LabeledContent("Camera", value: cam.name)
                             if let ssid = cam.ssid { LabeledContent("Wi-Fi network", value: ssid) }
                             Button("Forget this camera", role: .destructive) { confirmForget = true }
+                                .disabled(queue.isRunning)
                         } else {
                             Button("Pair a camera") { connection.pair() }
+                        }
+                    } header: {
+                        Text("Paired camera")
+                    } footer: {
+                        if queue.isRunning, connection.savedCamera != nil {
+                            Text("Stop the transfer to forget this camera.")
                         }
                     }
                 }
@@ -92,7 +108,12 @@ struct SettingsView: View {
             .background(Backdrop())
             .navigationTitle("Settings")
             .confirmationDialog("Forget \(connection.savedCamera?.name ?? "camera")?", isPresented: $confirmForget, titleVisibility: .visible) {
-                Button("Forget", role: .destructive) { connection.forgetCamera() }
+                Button("Forget", role: .destructive) {
+                    // Greyed out during a transfer, but should one be running, stop it first:
+                    // otherwise it waits for a camera that now has to be paired again.
+                    if queue.isRunning { queue.cancel() }
+                    connection.forgetCamera()
+                }
             } message: {
                 Text("You'll need to pair again. Also remove it from the camera's pairing list and from Settings → Bluetooth on the iPhone.")
             }

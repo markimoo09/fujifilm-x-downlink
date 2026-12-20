@@ -15,7 +15,9 @@ final class ConnectionLifecycleUITests: XCTestCase {
         try XCTSkipUnless(env["DOWNLINK_VCAM"] == "1", "Set DOWNLINK_VCAM=1 with vcam running to run this test")
         if let dir = env["DOWNLINK_SIGNAL_DIR"] { signalDir = URL(fileURLWithPath: dir) }
         // A fresh camera for every test: on and link capped, not holding the door after an
-        // earlier test's goodbye.
+        // earlier test's goodbye. The last test's app goes first, or it could reconnect to the
+        // restarted camera ahead of this one.
+        XCUIApplication().terminate()
         handshake("restart-camera")
     }
 
@@ -275,6 +277,50 @@ final class ConnectionLifecycleUITests: XCTestCase {
             attachScreenshot(app, "after-method-switch-reconnect")
             XCTAssertTrue(ask.exists || transfer.isEnabled, "Reconnect after the method switch said nothing and didn't connect")
         }
+    }
+
+    // MARK: 7. Settings during a transfer
+
+    /// While photos are going, Settings won't change how Downlink connects: that disconnects,
+    /// and the transfer would be left waiting. The method picker is greyed out with a note
+    /// saying why, and it's back once the transfer stops.
+    func testSettingsDuringATransferWontChangeHowDownlinkConnects() throws {
+        let app = launchApp()
+        XCTAssertTrue(photosHeadline(app).waitForExistence(timeout: 60), "never connected")
+        let selectAll = app.buttons["Select all"]
+        XCTAssertTrue(selectAll.waitForExistence(timeout: 30), "no Select all")
+        selectAll.tap()
+        let transfer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Transfer ' AND label ENDSWITH ' to Photos'")).firstMatch
+        XCTAssertTrue(waitUntilEnabled(transfer, timeout: 30), "no Transfer button after Select all")
+        transfer.tap()
+        let stop = app.buttons["Stop transfer"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 30), "the transfer never started")
+
+        app.tabBars.buttons["Settings"].tap()
+        let older = app.buttons["Camera Wi-Fi menu (older cameras)"]
+        XCTAssertTrue(older.waitForExistence(timeout: 10))
+        let why = app.staticTexts["Stop the transfer to change how Downlink connects."]
+        XCTAssertTrue(why.waitForExistence(timeout: 5), "no note saying why the method can't change")
+        note("mid-transfer: older method enabled \(older.isEnabled)")
+        older.tap()
+        sleep(1)
+        attachScreenshot(app, "settings-mid-transfer")
+        let paired = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Paired camera'")).firstMatch
+        XCTAssertTrue(paired.exists, "tapping the greyed-out method still switched away from Bluetooth")
+        XCTAssertFalse(older.isEnabled, "the method picker can be used mid-transfer")
+
+        app.tabBars.buttons["Transfer"].tap()
+        XCTAssertTrue(stop.exists, "the transfer stopped while Settings was open")
+        stop.tap()
+        let start = Date()
+        while stop.exists, Date().timeIntervalSince(start) < 20 { usleep(300_000) }
+        XCTAssertFalse(stop.exists, "Stop didn't stop the transfer")
+
+        app.tabBars.buttons["Settings"].tap()
+        XCTAssertTrue(older.waitForExistence(timeout: 10))
+        XCTAssertFalse(why.exists, "the note stayed after the transfer stopped")
+        XCTAssertTrue(older.isEnabled, "the method picker stayed greyed out after the transfer stopped")
+        attachScreenshot(app, "settings-after-transfer")
     }
 
     // MARK: Helpers
