@@ -7,7 +7,8 @@ struct TransferView: View {
     @AppStorage("downlink.preferredModel") private var preferredModel = "x-m5"
     @State private var showingDateRange = false
     @State private var lightbox: LightboxTarget?
-    @State private var dismissedSummary: String?
+    /// The run whose card was closed (or that ended while disconnected): it stays closed.
+    @State private var dismissedRun: Int?
     @Namespace private var zoom
 
     /// The photos stay up while connected and while there's a listing, so a dropped link or a trip
@@ -39,11 +40,14 @@ struct TransferView: View {
             // What made it to Photos leaves the selection; failures stay picked for another go.
             if !running { library.deselect(queue.entries.filter { $0.state == .done }.map(\.item)) }
         }
-        .onChange(of: queue.lastSummary) { _, summary in
+        .onChange(of: queue.summary) { _, summary in
             // A transfer stopped by Disconnect doesn't greet you with its summary next time.
-            if !showsLibrary { dismissedSummary = summary }
+            if !showsLibrary, let summary { dismissedRun = summary.run }
         }
-        .sensoryFeedback(.success, trigger: queue.lastSummary) { _, new in new != nil && showsLibrary }
+        .sensoryFeedback(trigger: queue.summary) { _, new in
+            guard let new, showsLibrary else { return nil }
+            return new.outcome == .finished ? .success : .warning
+        }
     }
 
     /// The camera, centred in the space between the status bar and the tab bar (a little above
@@ -77,7 +81,7 @@ struct TransferView: View {
                           reconnect: { connection.connect() })
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            TransferDock(dismissedSummary: $dismissedSummary)
+            TransferDock(dismissedRun: $dismissedRun)
         }
     }
 
@@ -89,9 +93,9 @@ struct TransferView: View {
     /// Ends the session on purpose: stops a running transfer, keeps the app from reconnecting
     /// until Connect is tapped, and empties the listing so the camera stage shows.
     private func disconnect() {
-        if queue.isRunning { queue.cancel() }
+        queue.cancel()
         queue.forgetResults()
-        dismissedSummary = queue.lastSummary
+        dismissedRun = queue.runID
         connection.disconnectByUser()
         library.reset()
     }
@@ -435,7 +439,7 @@ private struct PhotoGrid: View {
                 ForEach(groups) { group in
                     Section {
                         ForEach(group.items) { item in
-                            PhotoCell(item: item, state: states[item.id], selected: library.isSelected(item),
+                            PhotoCell(item: item, state: states[item.object.stableKey], selected: library.isSelected(item),
                                       toggle: { library.toggleSelected(item) })
                                 .matchedSource(id: item.id, in: zoom)
                                 .onTapGesture { open(item) }
@@ -647,14 +651,15 @@ struct TransferDock: View {
     @Environment(ConnectionManager.self) private var connection
     @Environment(CameraLibrary.self) private var library
     @Environment(TransferQueue.self) private var queue
-    @Binding var dismissedSummary: String?
+    @Binding var dismissedRun: Int?
+    @State private var confirmingResend = false
 
     var body: some View {
         let count = library.toTransfer.count
-        let summary = queue.isRunning ? nil : queue.lastSummary.flatMap { $0 == dismissedSummary ? nil : $0 }
+        let summary = queue.isRunning ? nil : queue.summary.flatMap { $0.run == dismissedRun ? nil : $0 }
         VStack(spacing: 10) {
             if let summary {
-                CompletionCard(summary: summary) { withAnimation(.smooth) { dismissedSummary = summary } }
+                CompletionCard(summary: summary) { withAnimation(.smooth) { dismissedRun = summary.run } }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if queue.isRunning {
@@ -765,7 +770,7 @@ private struct CompletionCard: View {
     @Environment(CameraLibrary.self) private var library
     @Environment(TransferQueue.self) private var queue
     @Environment(\.openURL) private var openURL
-    let summary: String
+    let summary: TransferQueue.Summary
     let dismiss: () -> Void
 
     var body: some View {
@@ -791,12 +796,14 @@ private struct CompletionCard: View {
                 .frame(width: 42, height: 38)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(summary)
+                Text(summary.text)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Open Photos") {
-                    if let url = URL(string: "photos-redirect://") { openURL(url) }
+                // No access to Photos: the way out is in Settings, not in Photos.
+                Button(summary.outcome == .noPermission ? "Open Settings" : "Open Photos") {
+                    let target = summary.outcome == .noPermission ? UIApplication.openSettingsURLString : "photos-redirect://"
+                    if let url = URL(string: target) { openURL(url) }
                 }
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.secondary)

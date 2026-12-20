@@ -284,15 +284,21 @@ final class LibraryEdgeTests: XCTestCase {
     /// Delete one photo in the middle, shoot one new one, on a camera that gives the new photo
     /// the freed handle (handles that aren't index numbers): same count, same handles, both ends
     /// unchanged. Five samples out of 120 miss it, so the remembered list is trusted and handle
-    /// 50 shows the deleted photo's name and thumbnail while Transfer downloads the new one.
+    /// 50 shows the deleted photo's name and thumbnail until the card is read again.
     /// By code reading: whether the X-M5 reuses handles like this is unknown; vcam renumbers.
-    func testSpotCheckMissesAHandleReusedInTheMiddle() async throws {
+    ///
+    /// Checking every handle would describe the whole card on every connection, so the spot
+    /// check stays a sample. What keeps this harmless is the check right before each read: the
+    /// transfer and the full-screen preview describe the handle and compare it with the photo
+    /// asked for (`isSameFile`), so the new photo is never sent or filed under the old name.
+    func testSpotCheckMissesAHandleReusedInTheMiddleButTheReadCheckCatchesIt() async throws {
         let before = card(names(1000...1119))
         var after = before
         let h: UInt32 = 50
         after[h] = CameraObject(handle: h, format: 0x3801, size: 6_100_000, filename: "DSCF1120.JPG", dateString: ptp(Date()))
         let ok = try await CameraLibrary.rememberedStillMatches(before, handles: Array(1...120)) { after[$0] }
-        XCTAssertFalse(ok, "a reused handle between the five sampled points goes unnoticed")
+        XCTAssertTrue(ok, "the five-point sample can't see a handle reused in the middle")
+        XCTAssertFalse(after[h]!.isSameFile(as: before[h]!), "the check before each read must see the photo changed")
     }
 
     // MARK: Transfer marks after the card changed (scenario 2)
@@ -309,6 +315,7 @@ final class LibraryEdgeTests: XCTestCase {
         // After reconnecting: handle 1 is the new photo, handle 2 the photo that was handle 1, ...
         let newPhoto = photo(1, name: "DSCF1200.JPG", taken: Date())
         XCTAssertFalse(newPhoto.isSameFile(as: sent[0].object))
-        XCTAssertNil(states[newPhoto.handle], "the new, never-sent photo shows a tick and has no selection circle")
+        XCTAssertNil(states[newPhoto.stableKey], "the new, never-sent photo shows a tick and has no selection circle")
+        XCTAssertEqual(states[sent[0].object.stableKey], .done, "the photo that was sent keeps its tick, wherever it's listed now")
     }
 }

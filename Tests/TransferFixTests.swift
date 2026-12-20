@@ -30,6 +30,96 @@ final class TransferFixTests: XCTestCase {
 
     private var sinceLastTransfer: PhotoFilter { PhotoFilter(ratings: [], kinds: [], date: .sinceLastTransfer) }
 
+    // MARK: What the card says (T2, T5)
+
+    /// A stop says how many weren't sent, and any failures; a finished run reads as before.
+    func testTheSummarySaysWhatWasntSent() {
+        XCTAssertEqual(TransferQueue.summaryText(done: 5, failed: 1, notSent: 20, stopped: true),
+                       "Stopped. 5 saved to Photos, 1 failed, 20 not sent.")
+        XCTAssertEqual(TransferQueue.summaryText(done: 2, failed: 0, notSent: 26, stopped: true),
+                       "Stopped. 2 saved to Photos, 26 not sent.")
+        XCTAssertEqual(TransferQueue.summaryText(done: 28, failed: 0, notSent: 0, stopped: false), "28 saved to Photos.")
+        XCTAssertEqual(TransferQueue.summaryText(done: 26, failed: 2, notSent: 0, stopped: false),
+                       "26 saved to Photos, 2 failed. Tap Transfer again to retry them.")
+        XCTAssertEqual(TransferQueue.summaryText(done: 25, failed: 0, gone: 3, notSent: 0, stopped: false),
+                       "25 saved to Photos, 3 no longer on the camera.",
+                       "photos deleted on the camera aren't failures to retry")
+    }
+
+    // MARK: The card changing under a run (L3)
+
+    /// The X-M5's list is newest first and numbered by position. Camera off mid-run, the owner
+    /// deletes the three oldest photos and shoots one, camera on: every handle moves. The run
+    /// finds the photos it still has to send by name and date, at their new handles, and a photo
+    /// that was deleted isn't found.
+    func testTheRunFindsItsPhotosAgainAfterTheCardWasNumberedAfresh() async throws {
+        let t0 = Date().addingTimeInterval(-86_400)
+        let before = (0..<40).map { photo(1000 + $0, taken: t0.addingTimeInterval(Double($0) * 60)) }
+        // Newest first, handles 1...: deleted 1000–1002, new 1040 at the front.
+        let remaining = before.dropFirst(3).reversed()
+        let new = photo(1040, taken: Date())
+        let after = [new] + remaining
+        let card = Dictionary(uniqueKeysWithValues: after.enumerated().map { i, o in
+            (UInt32(i + 1), CameraObject(handle: UInt32(i + 1), format: o.format, size: o.size, filename: o.filename, dateString: o.dateString))
+        })
+        let wanted = [before[1], before[20], before[30], before[39]] // 1001 was deleted
+        var described = 0
+        let found = try await TransferQueue.locate(Set(wanted.map(\.stableKey)), notOlderThan: before[1].captureDate,
+                                                   handles: Array(1...UInt32(after.count))) { handle in
+            described += 1
+            return card[handle]
+        }
+        XCTAssertNil(found[before[1].stableKey], "a deleted photo can't be found")
+        for photo in wanted.dropFirst() {
+            let now = try XCTUnwrap(found[photo.stableKey], "\(photo.filename) not found")
+            XCTAssertEqual(now.filename, photo.filename)
+            XCTAssertEqual(card[now.handle]?.stableKey, photo.stableKey, "found under the wrong handle")
+            XCTAssertNotEqual(now.handle, photo.handle, "the handles did move")
+        }
+        XCTAssertLessThanOrEqual(described, after.count + 2)
+    }
+
+    /// The camera won't describe the entry at one end of its list (a folder, say): the walk still
+    /// tells which end is newest from the next photo in, so it still stops past the oldest
+    /// photo it wants rather than describing the whole card.
+    func testFindingThePhotosAgainSurvivesAnEndTheCameraWontDescribe() async throws {
+        let t0 = Date().addingTimeInterval(-30 * 86_400)
+        let newestFirst = (0..<300).reversed().map { photo(3000 + $0, taken: t0.addingTimeInterval(Double($0) * 3600)) }
+        var card = Dictionary(uniqueKeysWithValues: newestFirst.enumerated().map { i, o in
+            (UInt32(i + 2), CameraObject(handle: UInt32(i + 2), format: o.format, size: o.size, filename: o.filename, dateString: o.dateString))
+        })
+        card[1] = nil // handle 1 is listed but the camera won't describe it
+        let kept = newestFirst[5]
+        let gone = photo(3290, taken: t0.addingTimeInterval(290.5 * 3600)) // never on the card
+        var described = 0
+        let found = try await TransferQueue.locate([kept.stableKey, gone.stableKey], notOlderThan: gone.captureDate,
+                                                   handles: Array(1...301)) {
+            described += 1
+            return card[$0]
+        }
+        XCTAssertEqual(found[kept.stableKey]?.filename, kept.filename)
+        XCTAssertNil(found[gone.stableKey])
+        XCTAssertLessThan(described, 130, "walked \(described) of 301 entries")
+    }
+
+    /// Looking for recent photos on a big card stops once it's well past them, instead of
+    /// describing every photo on the card.
+    func testFindingThePhotosAgainStopsPastTheOldestOne() async throws {
+        let t0 = Date().addingTimeInterval(-30 * 86_400)
+        let newestFirst = (0..<500).reversed().map { photo(2000 + $0, taken: t0.addingTimeInterval(Double($0) * 3600)) }
+        let card = Dictionary(uniqueKeysWithValues: newestFirst.enumerated().map { i, o in
+            (UInt32(i + 1), CameraObject(handle: UInt32(i + 1), format: o.format, size: o.size, filename: o.filename, dateString: o.dateString))
+        })
+        let gone = photo(2490, taken: t0.addingTimeInterval(490.5 * 3600)) // never on the card
+        var described = 0
+        let found = try await TransferQueue.locate([gone.stableKey], notOlderThan: gone.captureDate, handles: Array(1...500)) {
+            described += 1
+            return card[$0]
+        }
+        XCTAssertTrue(found.isEmpty)
+        XCTAssertLessThan(described, 130, "walked \(described) of 500 photos looking for one that's gone")
+    }
+
     // MARK: Since last transfer (T1)
 
     /// A run fails one photo and sends the newer ones after it: the failed one stays listed under

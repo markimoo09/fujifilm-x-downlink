@@ -107,11 +107,11 @@ final class TransferLifecycleTests: XCTestCase {
                        entry(3, .done), entry(4, .waiting) /* the one in flight when Stop was tapped */,
                        entry(5, .waiting)]
         let states = TransferQueue.cellStates(entries, running: false)
-        XCTAssertEqual(states[1], .done)
-        XCTAssertEqual(states[2], .failed("Download: camera refused the request"))
-        XCTAssertEqual(states[3], .done)
-        XCTAssertNil(states[4], "the photo in flight at Stop must get its circle back")
-        XCTAssertNil(states[5])
+        XCTAssertEqual(states[entries[0].id], .done)
+        XCTAssertEqual(states[entries[1].id], .failed("Download: camera refused the request"))
+        XCTAssertEqual(states[entries[2].id], .done)
+        XCTAssertNil(states[entries[3].id], "the photo in flight at Stop must get its circle back")
+        XCTAssertNil(states[entries[4].id])
     }
 
     /// The camera turned off (or out of range) mid-download: libpict reports the socket closed

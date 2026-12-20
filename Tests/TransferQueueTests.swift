@@ -14,23 +14,23 @@ final class TransferQueueTests: XCTestCase {
         let entries = (1...38).map { entry(UInt32($0), .done) } + (39...108).map { entry(UInt32($0), .waiting) }
         let states = TransferQueue.cellStates(entries, running: false)
         XCTAssertEqual(states.count, 38)
-        XCTAssertTrue((39...108).allSatisfy { states[UInt32($0)] == nil }, "unreached photos must show their circle")
-        XCTAssertTrue((1...38).allSatisfy { states[UInt32($0)] == .done }, "what was sent keeps its tick")
+        XCTAssertTrue(entries[38...].allSatisfy { states[$0.id] == nil }, "unreached photos must show their circle")
+        XCTAssertTrue(entries[..<38].allSatisfy { states[$0.id] == .done }, "what was sent keeps its tick")
     }
 
     func testAFinishedRunKeepsItsTicksAndFailures() {
         let entries = [entry(1, .done), entry(2, .failed("Photos couldn't save it")), entry(3, .done)]
         let states = TransferQueue.cellStates(entries, running: false)
-        XCTAssertEqual(states[1], .done)
-        XCTAssertEqual(states[2], .failed("Photos couldn't save it"))
-        XCTAssertEqual(states[3], .done)
+        XCTAssertEqual(states[entries[0].id], .done)
+        XCTAssertEqual(states[entries[1].id], .failed("Photos couldn't save it"))
+        XCTAssertEqual(states[entries[2].id], .done)
     }
 
     func testARunningTransferShowsEveryPhotoInIt() {
         let entries = [entry(1, .done), entry(2, .downloading(0.4)), entry(3, .waiting)]
         let states = TransferQueue.cellStates(entries, running: true)
-        XCTAssertEqual(states[1], .done)
-        XCTAssertEqual(states[2], .downloading(0.4))
-        XCTAssertEqual(states[3], .waiting)
+        XCTAssertEqual(states[entries[0].id], .done)
+        XCTAssertEqual(states[entries[1].id], .downloading(0.4))
+        XCTAssertEqual(states[entries[2].id], .waiting)
     }
 }

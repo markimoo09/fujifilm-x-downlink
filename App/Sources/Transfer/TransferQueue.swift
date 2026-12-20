@@ -19,15 +19,29 @@ final class TransferQueue {
     }
 
     struct Entry: Identifiable {
-        let item: CameraItem
+        /// Its object (and handle) can change mid-run if the card changed (see `relocate`).
+        var item: CameraItem
         var state: ItemState = .waiting
-        var id: UInt32 { item.id }
+        /// By name and date, not handle: a handle can name another photo after the card changed.
+        var id: String { item.object.stableKey }
+    }
+
+    /// How a run ended, for the card under the photos.
+    struct Summary: Equatable {
+        enum Outcome { case finished, finishedWithFailures, stopped, noPermission }
+        /// Which run (see `runID`): two runs that end alike still get a card each.
+        let run: Int
+        let outcome: Outcome
+        let text: String
     }
 
     private(set) var entries: [Entry] = []
     private(set) var isRunning = false
     private(set) var statusText = ""
-    private(set) var lastSummary: String?
+    private(set) var summary: Summary?
+    /// Counts runs started, so a card can be dismissed for one run and not the next.
+    private(set) var runID = 0
+    var lastSummary: String? { summary?.text }
 
     private let connection: ConnectionManager
     private let library: CameraLibrary
@@ -38,15 +52,16 @@ final class TransferQueue {
         self.library = library
     }
 
-    /// What each photo's cell shows for the transfer, by handle (see `cellStates(_:running:)`).
-    var cellStates: [UInt32: ItemState] { Self.cellStates(entries, running: isRunning) }
+    /// What each photo's cell shows for the transfer, by `stableKey` (see `cellStates(_:running:)`).
+    var cellStates: [String: ItemState] { Self.cellStates(entries, running: isRunning) }
 
     /// While a run is going, every photo in it. Once it's over, only how it went for the photos
     /// it reached: sent, or failed. A stopped run's photos it never got to are plain photos
     /// again, with their selection circle; they used to stay "waiting", which shows no circle,
-    /// so they could never be picked again.
-    nonisolated static func cellStates(_ entries: [Entry], running: Bool) -> [UInt32: ItemState] {
-        var states: [UInt32: ItemState] = [:]
+    /// so they could never be picked again. Keyed by name and date: by handle, a run's ticks
+    /// landed on other photos once the card changed and the camera numbered it afresh.
+    nonisolated static func cellStates(_ entries: [Entry], running: Bool) -> [String: ItemState] {
+        var states: [String: ItemState] = [:]
         for entry in entries where states[entry.id] == nil {
             switch entry.state {
             case .done, .failed: states[entry.id] = entry.state
@@ -57,8 +72,8 @@ final class TransferQueue {
     }
 
     /// Disconnect: this session's marks don't carry over to the next connection, where what was
-    /// sent shows as on this iPhone instead. (They're keyed by handle, which can name another
-    /// photo by then.) A run that's still stopping is cleared once it has stopped.
+    /// sent shows as on this iPhone instead. A run that's still stopping is cleared once it has
+    /// stopped.
     func forgetResults() {
         if isRunning { forgetWhenStopped = true } else { entries.removeAll() }
     }
@@ -92,12 +107,21 @@ final class TransferQueue {
         // Oldest first, so Photos shows them in shooting order.
         entries = items.sorted { ($0.object.captureDate ?? .distantPast, $0.id) < ($1.object.captureDate ?? .distantPast, $1.id) }
             .map { Entry(item: $0) }
-        lastSummary = nil
+        summary = nil
+        runID += 1
         isRunning = true
+        // The camera's stop flag is global. One left set by anything earlier would stop every
+        // download of this run before its first byte.
+        CameraSession.clearCancel()
+        library.holdSinceLastTransfer()
         task = Task { await run() }
     }
 
+    /// Stop. Only while a run is going: a second tap on Stop used to land after the run had
+    /// ended (the button fades out), leave the camera's stop flag set with no run to clear it,
+    /// and make the next run skip every photo.
     func cancel() {
+        guard isRunning else { return }
         task?.cancel()
         CameraSession.requestCancel()
     }
@@ -110,30 +134,49 @@ final class TransferQueue {
             }
             isRunning = false
             CameraSession.clearCancel()
+            library.releaseSinceLastTransfer()
             statusText = ""
         }
         guard await PhotoSaver.requestAccess() else {
-            lastSummary = "Downlink needs permission to add photos. Turn it on in Settings → Downlink → Photos."
+            summary = Summary(run: runID, outcome: .noPermission,
+                              text: "Downlink needs permission to add photos. Turn it on in Settings → Downlink → Photos.")
             entries.removeAll()
             return
         }
 
         let camera = connection.cameraName
+        // Something other than Stop ended the camera's work under the run: the session was
+        // closed (a disconnect, a change of connection in Settings, the goodbye before iOS
+        // suspends the app). The run ends as stopped. It used to put the photo back and move
+        // on, so every photo after it was skipped too and the card read "0 saved to Photos."
+        var interrupted = false
         for index in entries.indices {
-            if Task.isCancelled { break }
-            let item = entries[index].item
+            if Task.isCancelled || interrupted { break }
+            if case .failed = entries[index].state { continue } // no longer on the camera (see `relocate`)
             statusText = "Transferring \(index + 1) of \(entries.count)"
             var attempts = 0
+            var relocated = false
             while true {
                 attempts += 1
+                let item = entries[index].item
                 do {
-                    try await transfer(index: index, camera: camera)
+                    do {
+                        try await transfer(index: index, camera: camera)
+                    } catch is CardChangedError where !relocated {
+                        try await relocate(from: index)
+                        relocated = true
+                        attempts -= 1 // finding the photos again wasn't a failed try
+                        if case .failed = entries[index].state { break }
+                        continue
+                    }
                     break
                 } catch is CancellationError {
                     entries[index].state = .waiting
+                    interrupted = !Task.isCancelled
                     break
                 } catch let e as CameraError where e.isCancelled {
                     entries[index].state = .waiting
+                    interrupted = !Task.isCancelled
                     break
                 } catch {
                     if attempts < 3 {
@@ -146,18 +189,120 @@ final class TransferQueue {
                     break
                 }
             }
+            if interrupted { Log.shared.info("The camera session closed under the transfer; stopping") }
         }
         await drainSaves()
+        keepFailuresListed(camera: camera)
 
-        let done = doneCount, failed = failedCount
-        if Task.isCancelled {
-            lastSummary = "Stopped. \(done) saved to Photos."
-        } else if failed > 0 {
-            lastSummary = "\(done) saved to Photos, \(failed) failed. Tap Transfer again to retry them."
-        } else {
-            lastSummary = "\(done) saved to Photos."
+        let stopped = Task.isCancelled || interrupted
+        let gone = entries.filter { $0.state == .failed(Self.goneFromCamera) }.count
+        let notSent = entries.filter { $0.state == .waiting }.count
+        let text = Self.summaryText(done: doneCount, failed: failedCount - gone, gone: gone, notSent: notSent, stopped: stopped)
+        let outcome: Summary.Outcome = stopped ? .stopped : failedCount - gone > 0 ? .finishedWithFailures : .finished
+        summary = Summary(run: runID, outcome: outcome, text: text)
+        Log.shared.info(text)
+    }
+
+    /// "Stopped. 5 saved to Photos, 1 failed, 20 not sent." and the like.
+    nonisolated static func summaryText(done: Int, failed: Int, gone: Int = 0, notSent: Int, stopped: Bool) -> String {
+        var parts = ["\(done) saved to Photos"]
+        if failed > 0 { parts.append("\(failed) failed") }
+        if gone > 0 { parts.append("\(gone) no longer on the camera") }
+        if stopped && notSent > 0 { parts.append("\(notSent) not sent") }
+        var text = (stopped ? "Stopped. " : "") + parts.joined(separator: ", ") + "."
+        if !stopped && failed > 0 { text += " Tap Transfer again to retry them." }
+        return text
+    }
+
+    /// Runs go oldest first, so "Since last transfer" (the newest photo sent) normally leaves
+    /// everything the run didn't send listed. A photo that failed before later ones went across
+    /// would drop out of it, so the bound goes back to just before the oldest one that failed.
+    private func keepFailuresListed(camera: String) {
+        let failed = entries.first { entry in
+            guard case .failed(let why) = entry.state else { return false }
+            return why != Self.goneFromCamera
         }
-        Log.shared.info(lastSummary ?? "")
+        if let failed { TransferLedger.shared.keepListed(camera: camera, object: failed.item.object) }
+    }
+
+    static let goneFromCamera = "No longer on the camera"
+
+    // MARK: The card changing under a run
+
+    /// A handle named another photo: the card changed while the camera was off (photos shot or
+    /// deleted, and the camera numbered its list afresh). Finds the photos still to send by name
+    /// and date in the camera's list as it is now, so the run carries on with the right files.
+    /// One that isn't there any more fails as "No longer on the camera". The library reads the
+    /// card again once the run is over.
+    private func relocate(from start: Int) async throws {
+        entries[start].state = .waiting
+        let pending = (start..<entries.count).filter { entries[$0].state == .waiting }
+        statusText = "Finding the photos again"
+        Log.shared.info("The card changed under the transfer; finding the \(pending.count) photos still to send")
+        library.cardChangedUnderTransfer()
+        let keys = Set(pending.map { entries[$0].item.object.stableKey })
+        let oldest = pending.compactMap { entries[$0].item.object.captureDate }.min()
+        let started = Date()
+        let found = try await connection.withSession { session in
+            let handles = try await session.handles(count: try await session.objectCount()).compactMap { $0 }
+            return try await Self.locate(keys, notOlderThan: oldest, handles: handles) { handle in
+                do {
+                    return try await session.objectInfo(handle: handle)
+                } catch let e as CameraError where !e.isConnectionLost && !e.isCancelled {
+                    return nil // not a file the camera will describe
+                }
+            }
+        }
+        for i in pending {
+            if let fresh = found[entries[i].item.object.stableKey] {
+                entries[i].item.object = fresh
+            } else {
+                entries[i].state = .failed(Self.goneFromCamera)
+            }
+        }
+        Log.shared.info("Found \(found.count) of \(pending.count) again in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+    }
+
+    /// Walks the camera's list from its newest photo, describing each, until every one of `keys`
+    /// is found or 100 photos in a row are older than `oldest`: the camera lists in shooting
+    /// order, so the rest are older still. A wide margin (the scan stops after 20): finding a
+    /// photo that's there matters more than the seconds, and a camera whose clock was changed
+    /// mid-card lists a little out of order. Which end is newest comes from the nearest photos
+    /// at each end the camera will describe (it may refuse the odd entry, such as a folder);
+    /// if that can't be told, the whole list is walked.
+    static func locate(_ keys: Set<String>, notOlderThan oldest: Date?, handles: [UInt32],
+                       describe: (UInt32) async throws -> CameraObject?) async throws -> [String: CameraObject] {
+        guard !keys.isEmpty, !handles.isEmpty else { return [:] }
+        var described: [UInt32: CameraObject?] = [:]
+        func info(_ handle: UInt32) async throws -> CameraObject? {
+            if let known = described[handle] { return known }
+            let object = try await describe(handle)
+            described[handle] = object
+            return object
+        }
+        func nearest(_ end: [UInt32]) async throws -> CameraObject? {
+            for handle in end.prefix(5) { if let object = try await info(handle) { return object } }
+            return nil
+        }
+        var newestFirst: Bool?
+        if let first = try await nearest(handles), let last = try await nearest(Array(handles.reversed())), first.handle != last.handle {
+            newestFirst = CameraLibrary.listsNewestFirst(first: first, last: last)
+        }
+        var found: [String: CameraObject] = [:]
+        var olderInARow = 0
+        for handle in newestFirst == false ? Array(handles.reversed()) : handles {
+            try Task.checkCancellation()
+            guard let object = try await info(handle) else { continue }
+            if keys.contains(object.stableKey) {
+                found[object.stableKey] = object
+                if found.count == keys.count { break }
+            }
+            if newestFirst != nil, let oldest, let date = object.captureDate {
+                olderInARow = date < oldest ? olderInARow + 1 : 0
+                if olderInARow >= 100 { break }
+            }
+        }
+        return found
     }
 
     // MARK: Pipeline: the next download starts while the last one is saved
@@ -190,6 +335,16 @@ final class TransferQueue {
         // start (libfuji would switch back to originals for them, but only after reading their info).
         let size = connection.transferSize.applied(to: obj.kind, cameraResizes: connection.cameraResizes)
         let stats = try await connection.withSession { session in
+            // The handle still names this photo? After the card changed under the run it can name
+            // another, whose bytes would be saved (and recorded as sent) under this one's name,
+            // or nothing at all.
+            let now: CameraObject
+            do {
+                now = try await session.objectInfo(handle: obj.handle)
+            } catch let e as CameraError where !e.isConnectionLost && !e.isCancelled {
+                throw CardChangedError()
+            }
+            guard now.isSameFile(as: obj) else { throw CardChangedError() }
             let strategy = DownloadStrategy.forTransfers
             do {
                 return try await session.download(handle: obj.handle, fullSize: size == .original, strategy: strategy,
@@ -217,7 +372,7 @@ final class TransferQueue {
         partial = nil // the save queue has it now
         entries[index].state = .saving
         saves.enqueue { [weak self] in
-            await self?.save(index: index, from: tmp, camera: camera, size: size, stats: stats, gap: gap)
+            await self?.save(index: index, object: obj, from: tmp, camera: camera, size: size, stats: stats, gap: gap)
         }
     }
 
@@ -261,9 +416,10 @@ final class TransferQueue {
     }
 
     /// Saves a downloaded file to Photos and records it. Runs on the save queue, in order.
-    private func save(index: Int, from tmp: URL, camera: String, size: TransferSize, stats: DownloadStats, gap: TimeInterval) async {
+    /// `obj` is the file that was downloaded (its handle checked just before), and only it is
+    /// recorded as sent.
+    private func save(index: Int, object obj: CameraObject, from tmp: URL, camera: String, size: TransferSize, stats: DownloadStats, gap: TimeInterval) async {
         defer { try? FileManager.default.removeItem(at: tmp) }
-        let obj = entries[index].item.object
         let start = Date()
         var attempts = 0
         while true {
@@ -282,7 +438,7 @@ final class TransferQueue {
             }
         }
         TransferLedger.shared.record(camera: camera, object: obj, size: size)
-        library.markTransferred(obj.handle, size: size)
+        library.markTransferred(obj, size: size)
         entries[index].state = .done
         meter.fileSaved(bytes: Int64(stats.size))
         Log.shared.info(TransferMeter.fileLine(obj.filename, stats, save: Date().timeIntervalSince(start), gap: gap))

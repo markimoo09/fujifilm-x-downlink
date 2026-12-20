@@ -216,10 +216,13 @@ final class CameraLibrary {
         scheduleScan(ignoreDateStop: true)
     }
 
-    /// Pull to refresh: checks the card again and picks up new photos. The remembered file
-    /// details stay (the spot check still drops them if the card changed). This used to delete
-    /// them, even with no camera connected, so a pull while waiting to connect made the next
-    /// connection describe every file again.
+    /// Pull to refresh: checks this connection's listing again and fills in what's missing
+    /// (thumbnails, ratings). It can't find photos shot since connecting: the camera makes its
+    /// list of files when the connection opens, so those show after a reconnect (the X-M5 can't
+    /// shoot while connected anyway). The remembered file details stay (the spot check still
+    /// drops them if the card changed). This used to delete them, even with no camera
+    /// connected, so a pull while waiting to connect made the next connection describe every
+    /// file again.
     func rescan() {
         guard connection.session != nil else { return }
         Log.shared.info("Checking the card again")
@@ -392,8 +395,11 @@ final class CameraLibrary {
         }
         if items.isEmpty { showRemembered(remembered, handles: present) }
         let checkStart = Date()
-        let matches = try await Self.rememberedStillMatches(remembered, handles: present) { try await self.info($0) }
+        // A transfer already found a photo under another handle: no spot check can vouch for it.
+        var matches = false
+        if !knownChanged { matches = try await Self.rememberedStillMatches(remembered, handles: present) { try await self.info($0) } }
         try Task.checkCancellation()
+        knownChanged = false
         if !matches {
             Log.shared.info("Card changed since last time; reading it again")
             items.removeAll()
@@ -434,17 +440,34 @@ final class CameraLibrary {
     }
 
     /// A remembered handle names another file now: photos were deleted or the card swapped
-    /// since the spot check. Start over without the memory.
+    /// since the spot check. Start over without the memory. While a transfer has the camera the
+    /// photos stay on screen (the scan waits for the transfer, and the transfer checks each
+    /// photo itself before sending it); they're read again once it's over.
     private func cardChanged() {
         guard listingTrusted else { return } // already starting over
         Log.shared.info("Card changed under a remembered photo; reading it again")
-        items.removeAll()
+        if cameraPauses == 0 { items.removeAll() }
         // Requests for the old list would each find their photo changed and start over again.
         wanted.removeAll()
         trustedListing = nil
         forgetRemembered = true
         scheduleScan(forceRecount: true)
     }
+
+    /// A transfer found one of its photos under another handle: the card changed while the
+    /// camera was off (photos shot or deleted, and the camera numbered its list afresh). Once
+    /// the transfer is over the card is read again from scratch, whatever the spot check says.
+    func cardChangedUnderTransfer() {
+        Log.shared.info("Card changed under the transfer; reading it again once it's over")
+        wanted.removeAll()
+        trustedListing = nil
+        forgetRemembered = true
+        knownChanged = true
+        scheduleScan(forceRecount: true)
+    }
+
+    /// Set by `cardChangedUnderTransfer`: the next check of the remembered listing fails.
+    @ObservationIgnored private var knownChanged = false
 
     /// A camera call for the library's background work (scan, thumbnails, previews).
     /// Unlike a bare `withSession`, it never dials the camera: after you disconnect, or the
@@ -882,14 +905,19 @@ final class CameraLibrary {
             return image
         }
         guard item.object.kind == .jpeg || item.object.kind == .heif, connection.session != nil else { return nil }
-        let handle = item.id
+        // The listing may have been read again since the lightbox opened, under new handles.
+        let object = items.first { $0.object.stableKey == key }?.object ?? item.object
         do {
-            // You asked for this one: it goes between two files of a transfer.
+            // You asked for this one: it goes between two files of a transfer. Its handle is
+            // checked first: after the card changed it can name another photo, whose picture
+            // would be filed here (and in the grid, and on disk) under this one's name.
             try await camera(retries: 1, duringTransfer: true) { session in
-                try await session.download(handle: handle, fullSize: false, to: file) { _, _ in }
+                guard try await session.objectInfo(handle: object.handle).isSameFile(as: object) else { throw CardChangedError() }
+                try await session.download(handle: object.handle, fullSize: false, to: file) { _, _ in }
             }
         } catch {
             try? FileManager.default.removeItem(at: file)
+            if error is CardChangedError { cardChanged() }
             return nil
         }
         guard let image = UIImage(contentsOfFile: file.path) else { return nil }
@@ -916,12 +944,15 @@ final class CameraLibrary {
 
     // MARK: Transfer bookkeeping
 
-    func markTransferred(_ handle: UInt32, size: TransferSize = .original) {
-        if let i = items.firstIndex(where: { $0.id == handle }) {
+    /// `object` went across. Found by name and date, not handle: after the card changed under
+    /// a transfer the listing still has the old handles until it's read again.
+    func markTransferred(_ object: CameraObject, size: TransferSize = .original) {
+        let key = object.stableKey
+        for i in items.indices where items[i].object.stableKey == key {
             items[i].onIPhone = TransferSize.best(items[i].onIPhone, size)
             items[i].alreadyTransferred = countsAsOnIPhone(items[i])
-            selected.remove(items[i].object.stableKey)
         }
+        selected.remove(key)
     }
 
     /// Re-reads what's on this iPhone from the ledger, and what counts at the size picked now.
@@ -1017,6 +1048,11 @@ struct HeaderPolicy: Sendable {
             && filter.matchesDate(obj.captureDate, lastTransfer: lastTransfer,
                                   sent: filter.date != .sinceLastTransfer || TransferLedger.shared.contains(camera: camera, object: obj))
     }
+}
+
+/// A handle names another file than the one asked for: the card changed under the app.
+struct CardChangedError: LocalizedError {
+    var errorDescription: String? { "Changed on the camera" }
 }
 
 /// When the scan shows what it found: once `size` new photos are waiting, or `maxWait` after
