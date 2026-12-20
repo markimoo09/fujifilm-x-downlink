@@ -3,7 +3,8 @@ import Observation
 import Photos
 
 /// Downloads files from the camera and saves them to Photos, one at a time, in order. Each
-/// save overlaps the next download (see `SaveQueue`).
+/// save overlaps the next download (see `SaveQueue`), and the library leaves the camera alone
+/// for the whole run.
 /// Survives disconnects: if the link drops mid-file, it waits for the reconnect and
 /// carries on from where that file stopped. Finished files are recorded so nothing is saved twice.
 @MainActor
@@ -225,12 +226,14 @@ final class TransferQueue {
         return DownloadResume(offset: UInt32(have), size: stats.size)
     }
 
-    /// First file of a run: sets up the save queue. `drainSaves` winds it down.
+    /// First file of a run: sets up the save queue and keeps the camera to ourselves (the
+    /// library's scan and thumbnails wait). `drainSaves` undoes it.
     private func startPipeline() -> SaveQueue {
         if let saves { return saves }
         let queue = SaveQueue()
         saves = queue
         meter = TransferMeter()
+        library.pauseCameraWork()
         return queue
     }
 
@@ -243,6 +246,7 @@ final class TransferQueue {
         discardPartial()
         await connection.finishDownloads()
         Log.shared.info(meter.runLine())
+        library.resumeCameraWork()
     }
 
     private func discardPartial() {

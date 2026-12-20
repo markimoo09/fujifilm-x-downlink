@@ -441,10 +441,22 @@ final class CameraLibrary {
     /// Unlike a bare `withSession`, it never dials the camera: after you disconnect, or the
     /// app closes the session for the background, it stops instead of reconnecting.
     /// A link that drops mid-call is still retried once the connection loop is back.
-    private func camera<T>(retries: Int = 2, _ body: (CameraSession) async throws -> T) async throws -> T {
+    /// While a transfer runs it waits (see `pauseCameraWork`), unless `duringTransfer` is set.
+    private func camera<T>(retries: Int = 2, duringTransfer: Bool = false,
+                           _ body: (CameraSession) async throws -> T) async throws -> T {
+        while cameraPauses > 0 && !duringTransfer {
+            try await Task.sleep(nanoseconds: 250_000_000) // throws once cancelled
+        }
         guard connection.session != nil else { throw CancellationError() }
         return try await connection.withSession(retries: retries, body)
     }
+
+    /// Transfers pause the scan, header reads and thumbnails, so the camera spends the run on
+    /// the files being sent: every command slipped in between two files is time it isn't
+    /// sending. Opening a photo still works. Pauses nest; work carries on once all are resumed.
+    func pauseCameraWork() { cameraPauses += 1 }
+    func resumeCameraWork() { cameraPauses = max(0, cameraPauses - 1) }
+    @ObservationIgnored private var cameraPauses = 0
 
     /// GetObjectInfo, plus the first bytes of the file when `read` asks for them, in one
     /// camera trip. nil for entries the camera won't describe (folders and the like).
@@ -863,7 +875,8 @@ final class CameraLibrary {
         guard item.object.kind == .jpeg || item.object.kind == .heif, connection.session != nil else { return nil }
         let handle = item.id
         do {
-            try await camera(retries: 1) { session in
+            // You asked for this one: it goes between two files of a transfer.
+            try await camera(retries: 1, duringTransfer: true) { session in
                 try await session.download(handle: handle, fullSize: false, to: file) { _, _ in }
             }
         } catch {
