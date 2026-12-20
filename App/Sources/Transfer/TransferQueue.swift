@@ -36,6 +36,33 @@ final class TransferQueue {
         self.library = library
     }
 
+    /// What each photo's cell shows for the transfer, by handle (see `cellStates(_:running:)`).
+    var cellStates: [UInt32: ItemState] { Self.cellStates(entries, running: isRunning) }
+
+    /// While a run is going, every photo in it. Once it's over, only how it went for the photos
+    /// it reached: sent, or failed. A stopped run's photos it never got to are plain photos
+    /// again, with their selection circle; they used to stay "waiting", which shows no circle,
+    /// so they could never be picked again.
+    nonisolated static func cellStates(_ entries: [Entry], running: Bool) -> [UInt32: ItemState] {
+        var states: [UInt32: ItemState] = [:]
+        for entry in entries where states[entry.id] == nil {
+            switch entry.state {
+            case .done, .failed: states[entry.id] = entry.state
+            case .waiting, .downloading, .saving: if running { states[entry.id] = entry.state }
+            }
+        }
+        return states
+    }
+
+    /// Disconnect: this session's marks don't carry over to the next connection, where what was
+    /// sent shows as on this iPhone instead. (They're keyed by handle, which can name another
+    /// photo by then.) A run that's still stopping is cleared once it has stopped.
+    func forgetResults() {
+        if isRunning { forgetWhenStopped = true } else { entries.removeAll() }
+    }
+
+    @ObservationIgnored private var forgetWhenStopped = false
+
     var doneCount: Int { entries.filter { $0.state == .done }.count }
     var failedCount: Int { entries.filter { if case .failed = $0.state { return true } else { return false } }.count }
 
@@ -71,6 +98,10 @@ final class TransferQueue {
 
     private func run() async {
         defer {
+            if forgetWhenStopped {
+                forgetWhenStopped = false
+                entries.removeAll()
+            }
             isRunning = false
             CameraSession.clearCancel()
             statusText = ""

@@ -90,6 +90,7 @@ struct TransferView: View {
     /// until Connect is tapped, and empties the listing so the camera stage shows.
     private func disconnect() {
         if queue.isRunning { queue.cancel() }
+        queue.forgetResults()
         dismissedSummary = queue.lastSummary
         connection.disconnectByUser()
         library.reset()
@@ -429,7 +430,7 @@ private struct PhotoGrid: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 50)
         } else {
-            let states = Dictionary(queue.entries.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
+            let states = queue.cellStates
             LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(groups) { group in
                     Section {

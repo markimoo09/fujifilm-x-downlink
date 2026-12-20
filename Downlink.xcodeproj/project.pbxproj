@@ -11,6 +11,7 @@
 		0CAB861BC5D047731ACD2479 /* operations.c in Sources */ = {isa = PBXBuildFile; fileRef = B6A2E0F7FA91DB013C01003E /* operations.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		13A204407FC6D8CB652B47CB /* x-e5.png in Resources */ = {isa = PBXBuildFile; fileRef = 96C5686EC62C657C1BC5D3A9 /* x-e5.png */; };
 		13FC4E8833349EE548114886 /* x-t30-ii.png in Resources */ = {isa = PBXBuildFile; fileRef = 1A9512D621AD7D5A1A08257A /* x-t30-ii.png */; };
+		18F8BBC3557D65E451C78C22 /* TransferQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EC00BB32F6D07D781467C63 /* TransferQueueTests.swift */; };
 		1A283F3D2067542AE11C27AA /* lib.c in Sources */ = {isa = PBXBuildFile; fileRef = B16AB1C91328600BFC6015E5 /* lib.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		1B8A109E8E262CA347647A88 /* x-t4.png in Resources */ = {isa = PBXBuildFile; fileRef = F576D9660103C7EBA5B6FBE8 /* x-t4.png */; };
 		1DA49C0CD189B303BFCF4A5A /* generic.c in Sources */ = {isa = PBXBuildFile; fileRef = FF738EA5582EF11F7627B79C /* generic.c */; settings = {COMPILER_FLAGS = "-w"; }; };
@@ -113,6 +114,7 @@
 		20ECB20FCE6A88B535137FE2 /* canon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = canon.c; sourceTree = "<group>"; };
 		245A121800B8AF784058C90B /* x-t50.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "x-t50.png"; sourceTree = "<group>"; };
 		2BC445BDE0E5D7555DFDCDBA /* exif.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = exif.c; sourceTree = "<group>"; };
+		2EC00BB32F6D07D781467C63 /* TransferQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferQueueTests.swift; sourceTree = "<group>"; };
 		340D330F7144F60B79D3BE92 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		36927D53A9BC17A5FBFA32AB /* enum_dump.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = enum_dump.c; sourceTree = "<group>"; };
 		3823E3DF631FA604F84FC7D9 /* ip.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ip.c; sourceTree = "<group>"; };
@@ -288,6 +290,7 @@
 				3C4BD4DB92EA6B804E72657B /* RatingReaderTests.swift */,
 				749D9EE959B94AC5E52158B9 /* ScanPipelineTests.swift */,
 				A37BED820DAE64C4B984C046 /* ThumbnailHeaderTests.swift */,
+				2EC00BB32F6D07D781467C63 /* TransferQueueTests.swift */,
 				5F154F8B6FDDE9B85769978E /* WiFiProfileTests.swift */,
 				5725DEFDAD9874AC094E1A95 /* WiFiWaitTests.swift */,
 				A28A3E7E47ABCA611FC0C811 /* Fixtures */,
@@ -631,6 +634,7 @@
 				BFA4C13AEEA8664658B8CFF5 /* RatingReaderTests.swift in Sources */,
 				0AE19B6985BD8A6B3AF22954 /* ScanPipelineTests.swift in Sources */,
 				FA6F959DC9626FDB97BB4A28 /* ThumbnailHeaderTests.swift in Sources */,
+				18F8BBC3557D65E451C78C22 /* TransferQueueTests.swift in Sources */,
 				52DFA93ACDE81F419FDC78E1 /* WiFiProfileTests.swift in Sources */,
 				5DEF302C671866C107022A35 /* WiFiWaitTests.swift in Sources */,
 			);

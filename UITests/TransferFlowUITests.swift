@@ -109,6 +109,60 @@ final class TransferFlowUITests: XCTestCase {
         }
     }
 
+    /// Stop a transfer partway, disconnect, connect again: every photo can be picked again,
+    /// and picking one brings the Transfer button back. The stopped run's photos used to keep
+    /// their "waiting" and "done" marks in place of the selection circle, so most of the card
+    /// couldn't be picked and the transfer couldn't be carried on.
+    func testStoppedTransferLeavesEveryPhotoSelectableAfterReconnecting() throws {
+        let app = launchApp()
+        XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 30), "never connected")
+
+        // The UI-test launch starts from the default filter: JPEG, any rating, any date.
+        let photos = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' photos'")).firstMatch
+        XCTAssertTrue(photos.waitForExistence(timeout: 60), "no photos listed")
+        let selectAll = app.buttons["Select all"]
+        XCTAssertTrue(selectAll.waitForExistence(timeout: 10))
+        selectAll.tap()
+        let transfer = transferPill(app)
+        XCTAssertTrue(transfer.waitForExistence(timeout: 10))
+        transfer.tap()
+
+        // Stop it partway, as you would to hand the camera back. Straight away: vcam is quick, and
+        // the runner script has already allowed Photos, so there's no prompt to wait for.
+        let stop = app.buttons["Stop transfer"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 30), "transfer never started")
+        stop.tap()
+        let stopped = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Stopped.'")).firstMatch
+        XCTAssertTrue(stopped.waitForExistence(timeout: 30), "transfer didn't stop")
+        attachScreenshot(app, "stopped")
+
+        app.buttons["Back"].tap()
+        let disconnect = app.buttons["Disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+        disconnect.tap()
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10), "didn't land on the connect screen")
+        // vcam holds the door after a goodbye until OK is pressed; a restart stands in for that.
+        handshake("restart-camera")
+        connect.tap()
+        XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 60), "never reconnected")
+        XCTAssertTrue(photos.waitForExistence(timeout: 60), "photos didn't come back")
+        attachScreenshot(app, "reconnected")
+
+        // Every photo on screen has its selection circle...
+        let cells = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'DSCF'"))
+        let circles = app.buttons.matching(NSPredicate(format: "label == 'Select' OR label == 'Deselect'"))
+        XCTAssertGreaterThan(cells.count, 0)
+        XCTAssertEqual(circles.count, cells.count, "some photos have no selection circle after the stopped transfer")
+
+        // ...and picking one brings back the Transfer button.
+        let circle = app.buttons["Select"].firstMatch
+        XCTAssertTrue(circle.exists, "no photo can be picked")
+        circle.tap()
+        XCTAssertTrue(app.buttons["Transfer 1 to Photos"].waitForExistence(timeout: 10), "no Transfer button after picking a photo")
+        attachScreenshot(app, "picked-again")
+    }
+
     /// The compact "Transfer N" capsule, which only shows once something is picked.
     private func transferPill(_ app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Transfer ' AND label ENDSWITH 'to Photos'")).firstMatch
