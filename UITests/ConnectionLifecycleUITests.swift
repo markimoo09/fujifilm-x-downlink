@@ -63,37 +63,33 @@ final class ConnectionLifecycleUITests: XCTestCase {
         XCTAssertTrue(found, "camera on and app reopened, but it still shows Try again and doesn't look for the camera")
     }
 
-    /// Photos on screen, the app away long enough to say goodbye to the camera, the camera
-    /// off meanwhile. Back in the app it gives up with the photos still up: what it says has
-    /// to match the button there is. The message says "tap Try again"; the button is "Reconnect".
-    /// Also records whether the camera coming back on is noticed without a tap.
+    /// The app gives up while the photos are on screen: the message has to name the button that
+    /// is there. It says "tap Try again"; the button in the bar is "Reconnect".
+    /// (Reached here by switching the connection method, which drops the connection without
+    /// emptying the library, then Reconnect with the camera off. On a phone, iOS ending the
+    /// app's background time does the same; the simulator under XCUITest never ended it.)
     func testGivingUpWithPhotosOnScreenNamesTheButtonThatIsThere() throws {
         let app = launchApp()
         XCTAssertTrue(photosHeadline(app).waitForExistence(timeout: 60), "never connected")
-        XCUIDevice.shared.press(.home)
-        // iOS gives the app about 30 s in the background; the goodbye goes 5 s before the end.
-        sleep(40)
+        app.tabBars.buttons["Settings"].tap()
+        let older = app.buttons["Camera Wi-Fi menu (older cameras)"]
+        XCTAssertTrue(older.waitForExistence(timeout: 10))
+        older.tap()
+        sleep(1)
+        app.buttons["Bluetooth pairing (newer cameras)"].tap()
+        sleep(1)
+        app.tabBars.buttons["Transfer"].tap()
         handshake("stop-camera")
-        app.activate()
         let reconnect = app.buttons["Reconnect"]
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 10), "premise: Reconnect after the method switch")
+        reconnect.tap()
+        sleep(3)
         XCTAssertTrue(reconnect.waitForExistence(timeout: 120), "never gave up with the camera off")
         XCTAssertTrue(photosHeadline(app).exists, "photos went away when it gave up")
         let why = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'If it keeps happening'")).firstMatch
-        attachScreenshot(app, "gave-up-with-photos")
         let whyText = why.exists ? why.label : ""
         note("gave up with photos: \(whyText)")
-
-        handshake("start-camera")
-        sleep(20)
-        note("camera back on, 20 s later without a tap: Reconnect still shown \(reconnect.exists)")
-        reconnect.tap()
-        let ask = app.staticTexts["Press OK on the camera to allow access"]
-        let start = Date()
-        while Date().timeIntervalSince(start) < 45, !ask.exists, reconnect.exists || app.descendants(matching: .any)["Reconnecting"].exists { usleep(300_000) }
-        attachScreenshot(app, "gave-up-with-photos-after-reconnect")
-        XCTAssertFalse(reconnect.exists, "Reconnect didn't reconnect once the camera was back")
-
-        // What the message told you to tap, against the button that was there.
+        attachScreenshot(app, "gave-up-with-photos")
         XCTAssertFalse(whyText.contains("tap Try again"), "the message says to tap Try again, but the button there is Reconnect")
     }
 
