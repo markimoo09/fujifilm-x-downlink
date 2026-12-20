@@ -765,13 +765,17 @@ final class ConnectionManager {
     private func closeForBackground() {
         backgroundGoodbye?.cancel()
         backgroundGoodbye = nil
-        guard session != nil else { return endBackgroundTask() }
+        guard let s = session else { return endBackgroundTask() }
         Log.shared.info("App in background: closing the camera session")
+        session = nil
+        bluetooth.forgetAccessPointState()
         disconnect()
-        let goodbye = closing
-        Task {
-            await goodbye?.value
+        closing = Task {
+            CameraSession.requestCancel()
+            await s.close(graceful: true)
+            CameraSession.clearCancel()
             self.endBackgroundTask()
+            self.closing = nil
         }
     }
 
