@@ -398,6 +398,12 @@ final class TransferLifecycleUITests: XCTestCase {
     /// A fresh camera for every test: vcam holds the door ("Press OK on the camera") for a new
     /// client while the last test's app, killed without a goodbye, still has its session.
     private func launchApp() -> XCUIApplication {
+        // The last test's app first, or it takes the restarted camera and this one waits at
+        // "Press OK". terminate() on a new XCUIApplication does nothing to an app an earlier test
+        // launched; activate() takes hold of the running app (or starts one) so terminate() can end it.
+        let previous = XCUIApplication()
+        previous.activate()
+        previous.terminate()
         handshake("restart-camera")
         let app = XCUIApplication()
         addUIInterruptionMonitor(withDescription: "Permissions") { alert in

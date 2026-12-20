@@ -20,6 +20,14 @@ final class PhotoSizeUITests: XCTestCase {
     }
 
     func testPhotosSentSmallerCanStillBeSentAsOriginals() throws {
+        // A fresh camera, after closing the last test's app so it can't take it first: vcam
+        // holds the door for a new client while an old session is still open. terminate() on a
+        // new XCUIApplication does nothing to an app an earlier test launched; activate() takes
+        // hold of the running app (or starts one) so terminate() can end it.
+        let previous = XCUIApplication()
+        previous.activate()
+        previous.terminate()
+        handshake("restart-camera")
         let app = XCUIApplication()
         let address = ProcessInfo.processInfo.environment["DOWNLINK_CAMERA_ADDRESS"] ?? "127.0.0.1"
         app.launchArguments += ["-downlink.cameraIP", address, "-downlink.method", "bluetooth",
@@ -121,8 +129,10 @@ final class PhotoSizeUITests: XCTestCase {
 
     private func handshake(_ name: String, timeout: TimeInterval = 60) {
         guard let dir = signalDir else { return }
-        FileManager.default.createFile(atPath: dir.appendingPathComponent(name).path, contents: nil)
+        // The runner leaves the last .done in place: ask again only once it's gone.
         let done = dir.appendingPathComponent(name + ".done")
+        try? FileManager.default.removeItem(at: done)
+        FileManager.default.createFile(atPath: dir.appendingPathComponent(name).path, contents: nil)
         let deadline = Date().addingTimeInterval(timeout)
         while !FileManager.default.fileExists(atPath: done.path) && Date() < deadline { usleep(200_000) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "host never finished \(name)")
