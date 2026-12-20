@@ -844,9 +844,8 @@ private struct ProgressPill: View {
     }
 }
 
-/// "5 saved to Photos." with the photos fanned out like a small stack of prints.
 /// The card above the dock: how a run went, or that the last one didn't finish. A few of the
-/// photos saved, the text, one action and a close button.
+/// photos saved, fanned out like a small stack of prints, the text, one action and a close button.
 private struct CompletionCard: View {
     @Environment(CameraLibrary.self) private var library
     let text: String
@@ -860,13 +859,18 @@ private struct CompletionCard: View {
             if !photos.isEmpty {
                 ZStack {
                     ForEach(Array(photos.enumerated()), id: \.element.id) { i, item in
+                        // Watch the photo's slot, as a grid cell does, and ask for its picture:
+                        // after a relaunch, or with the photos scrolled away, it isn't loaded yet
+                        // and a plain lookup would leave an empty print here for good.
+                        let slot = library.thumbSlot(for: item)
                         Group {
-                            if let image = library.thumbnail(for: item) {
+                            if let image = slot.image {
                                 Image(uiImage: image).resizable().scaledToFill()
                             } else {
                                 Theme.raised
                             }
                         }
+                        .onAppear { library.wantThumbnail(for: item) }
                         .frame(width: 32, height: 32)
                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(.white.opacity(0.9), lineWidth: 1.25))
