@@ -93,7 +93,7 @@ final class LibraryEdgeUITests: XCTestCase {
         XCTAssertTrue(cell.waitForExistence(timeout: 10))
         cell.tap()
         let close = app.buttons["Close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "lightbox didn't open")
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "the opened photo has no Close button (black screen?)")
         attachScreenshot(app, "l-open")
 
         // About a photo a second at 48 Mbit/s: within 20 s several land in Photos.
