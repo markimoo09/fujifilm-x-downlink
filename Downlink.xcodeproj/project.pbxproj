@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0AE19B6985BD8A6B3AF22954 /* ScanPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 749D9EE959B94AC5E52158B9 /* ScanPipelineTests.swift */; };
 		0CAB861BC5D047731ACD2479 /* operations.c in Sources */ = {isa = PBXBuildFile; fileRef = B6A2E0F7FA91DB013C01003E /* operations.c */; settings = {COMPILER_FLAGS = "-w"; }; };
+		109932807A93A9CC1EFCBD6C /* ConnectionLifecycleUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 644EB77A81A48505AAFC8B19 /* ConnectionLifecycleUITests.swift */; };
 		13A204407FC6D8CB652B47CB /* x-e5.png in Resources */ = {isa = PBXBuildFile; fileRef = 96C5686EC62C657C1BC5D3A9 /* x-e5.png */; };
 		13FC4E8833349EE548114886 /* x-t30-ii.png in Resources */ = {isa = PBXBuildFile; fileRef = 1A9512D621AD7D5A1A08257A /* x-t30-ii.png */; };
 		16DEA57944DF8D3FF741CCC6 /* DownloadStrategyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FD9F1C7C286E59237D74319 /* DownloadStrategyTests.swift */; };
@@ -21,6 +22,7 @@
 		29AEAA5B9C05953DAB0A9149 /* canon.c in Sources */ = {isa = PBXBuildFile; fileRef = 20ECB20FCE6A88B535137FE2 /* canon.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		2A6E26A866C02DD327AB3004 /* gfx50s-ii.png in Resources */ = {isa = PBXBuildFile; fileRef = FE885CC3EF2DFD1FC8A2155F /* gfx50s-ii.png */; };
 		2D7F483D4A1C6A36310D2A33 /* CameraCatalogue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 111D4A344E846BF304505A1E /* CameraCatalogue.swift */; };
+		31F75B8BC54E863151C623A7 /* ConnectionLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFD4105E2F0C940D9F66095D /* ConnectionLifecycleTests.swift */; };
 		3239C680DDD52BA0D4B446B9 /* transport.c in Sources */ = {isa = PBXBuildFile; fileRef = 0A0FDE6463A2412E8BF0B94A /* transport.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		3CB10E9060D4198E8E379422 /* catalogue.json in Resources */ = {isa = PBXBuildFile; fileRef = D9579EA654E95A7FDA43677A /* catalogue.json */; };
 		3E0D976F9BE0C8DF64541010 /* fuji.c in Sources */ = {isa = PBXBuildFile; fileRef = A7261FEA32723215CC0F3DE0 /* fuji.c */; settings = {COMPILER_FLAGS = "-w"; }; };
@@ -157,6 +159,7 @@
 		5D103A8800E984E9DAD27902 /* ds_bridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ds_bridge.h; sourceTree = "<group>"; };
 		5F154F8B6FDDE9B85769978E /* WiFiProfileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiProfileTests.swift; sourceTree = "<group>"; };
 		639454A4F9AB8C06D2174B89 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		644EB77A81A48505AAFC8B19 /* ConnectionLifecycleUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLifecycleUITests.swift; sourceTree = "<group>"; };
 		65DCBBC8F09BE0DB7267E254 /* CameraHero.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraHero.swift; sourceTree = "<group>"; };
 		67BB673D8D4D8A555D45D638 /* liveview.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = liveview.c; sourceTree = "<group>"; };
 		6A2DA5AB664185987E31FAB9 /* TransferSizeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferSizeTests.swift; sourceTree = "<group>"; };
@@ -205,6 +208,7 @@
 		D9579EA654E95A7FDA43677A /* catalogue.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = catalogue.json; sourceTree = "<group>"; };
 		DA02738B5D2B37AEEFE6AD12 /* unrated.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = unrated.jpg; sourceTree = "<group>"; };
 		DCB1E961DE4F4E29EE4763A0 /* PhotoFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoFilter.swift; sourceTree = "<group>"; };
+		DFD4105E2F0C940D9F66095D /* ConnectionLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionLifecycleTests.swift; sourceTree = "<group>"; };
 		E1B7509823F15F6CE78C051B /* x-e4.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "x-e4.png"; sourceTree = "<group>"; };
 		E230CED0B095DA1A40E76964 /* gfx100-ii.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "gfx100-ii.png"; sourceTree = "<group>"; };
 		E5EA40667839BFDD0623F6BD /* TransferView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferView.swift; sourceTree = "<group>"; };
@@ -303,6 +307,7 @@
 		771A0846EAE1574B9E15080A /* UITests */ = {
 			isa = PBXGroup;
 			children = (
+				644EB77A81A48505AAFC8B19 /* ConnectionLifecycleUITests.swift */,
 				09A427C4B6D0773098C2F8DA /* PhotoSizeUITests.swift */,
 				1540946D9A4D61859A64B512 /* ScreenshotTour.swift */,
 				402A76F66DFC7D6928CE4E05 /* TransferFlowUITests.swift */,
@@ -314,6 +319,7 @@
 			isa = PBXGroup;
 			children = (
 				396DB1F507F8A6CEE607EFB0 /* BluetoothProtocolTests.swift */,
+				DFD4105E2F0C940D9F66095D /* ConnectionLifecycleTests.swift */,
 				8FD9F1C7C286E59237D74319 /* DownloadStrategyTests.swift */,
 				3C4BD4DB92EA6B804E72657B /* RatingReaderTests.swift */,
 				749D9EE959B94AC5E52158B9 /* ScanPipelineTests.swift */,
@@ -612,6 +618,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				109932807A93A9CC1EFCBD6C /* ConnectionLifecycleUITests.swift in Sources */,
 				7101482FB109E20A395125CF /* PhotoSizeUITests.swift in Sources */,
 				9A61947332ED446F6AB9F0A0 /* ScreenshotTour.swift in Sources */,
 				9B3BE1352FC13CDADC3E41CD /* TransferFlowUITests.swift in Sources */,
@@ -678,6 +685,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B7205E39BFCCCD8539B85524 /* BluetoothProtocolTests.swift in Sources */,
+				31F75B8BC54E863151C623A7 /* ConnectionLifecycleTests.swift in Sources */,
 				16DEA57944DF8D3FF741CCC6 /* DownloadStrategyTests.swift in Sources */,
 				BFA4C13AEEA8664658B8CFF5 /* RatingReaderTests.swift in Sources */,
 				0AE19B6985BD8A6B3AF22954 /* ScanPipelineTests.swift in Sources */,
