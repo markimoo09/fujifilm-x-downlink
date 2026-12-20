@@ -77,6 +77,10 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Diagnostics") {
+                    NavigationLink("Transfer speed test") { SpeedTestView() }
+                }
+
                 Section("About") {
                     Text("Built on libfuji (MIT) and libpict (Apache 2.0) by Daniel Cook, the libraries behind the Fudge app. Not affiliated with Fujifilm.")
                         .font(.footnote).foregroundStyle(.secondary)

@@ -547,6 +547,23 @@ final class BluetoothLink: NSObject {
         }
     }
 
+    /// Speed test: turns off the camera's notifications for a while, to see whether its
+    /// Bluetooth chatter slows its Wi-Fi. The link itself stays up. Returns what was on, for
+    /// `resumeNotifications`.
+    func quietNotifications() -> [CBUUID] {
+        guard let p = peripheral, p.state == .connected else { return [] }
+        let on = characteristics.values.filter(\.isNotifying)
+        for c in on { p.setNotifyValue(false, for: c) }
+        return on.map(\.uuid)
+    }
+
+    func resumeNotifications(_ uuids: [CBUUID]) {
+        guard let p = peripheral, p.state == .connected else { return }
+        for uuid in uuids {
+            if let c = characteristics[uuid], !c.isNotifying { p.setNotifyValue(true, for: c) }
+        }
+    }
+
     /// The camera asked for the time: send the phone's clock in UTC plus its time zone.
     private func sendTime() {
         if characteristics[UUIDs.utcAndTimeZone] != nil {
@@ -908,7 +925,7 @@ extension BluetoothLink: CBPeripheralDelegate {
                 Log.shared.info("Camera refused notifications on \(id): \(error.localizedDescription)")
                 waiter?.cont.resume(throwing: BluetoothLink.translate(error))
             } else {
-                Log.shared.verbose("Notifications on for \(id)")
+                Log.shared.verbose("Notifications \(characteristic.isNotifying ? "on" : "off") for \(id)")
                 waiter?.cont.resume()
             }
         }

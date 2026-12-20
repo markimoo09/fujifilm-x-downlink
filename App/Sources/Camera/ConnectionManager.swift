@@ -1,3 +1,4 @@
+import CoreBluetooth
 import Foundation
 import Observation
 import UIKit
@@ -500,6 +501,10 @@ final class ConnectionManager {
             Log.shared.verbose("Finishing downloads: \(error)")
         }
     }
+
+    /// Speed test: the camera's Bluetooth notifications off for a while (see BluetoothLink).
+    func quietBluetooth() -> [CBUUID] { bluetooth.quietNotifications() }
+    func resumeBluetooth(_ uuids: [CBUUID]) { bluetooth.resumeNotifications(uuids) }
 
     // MARK: App lifecycle
 

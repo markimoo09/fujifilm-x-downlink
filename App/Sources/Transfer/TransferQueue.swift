@@ -85,6 +85,10 @@ final class TransferQueue {
     func start(_ items: [CameraItem]) {
         Log.shared.info("Transfer requested: \(items.count) photos\(isRunning ? " (already running)" : "")")
         guard !isRunning, !items.isEmpty else { return }
+        guard !SpeedTest.shared.isRunning else {
+            Log.shared.info("Transfer not started: the speed test is using the camera")
+            return
+        }
         // Oldest first, so Photos shows them in shooting order.
         entries = items.sorted { ($0.object.captureDate ?? .distantPast, $0.id) < ($1.object.captureDate ?? .distantPast, $1.id) }
             .map { Entry(item: $0) }

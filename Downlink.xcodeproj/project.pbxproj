@@ -25,12 +25,14 @@
 		3CB10E9060D4198E8E379422 /* catalogue.json in Resources */ = {isa = PBXBuildFile; fileRef = D9579EA654E95A7FDA43677A /* catalogue.json */; };
 		3E0D976F9BE0C8DF64541010 /* fuji.c in Sources */ = {isa = PBXBuildFile; fileRef = A7261FEA32723215CC0F3DE0 /* fuji.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		3E3014CFBBDDEA7F93FF2EA7 /* x-s10.png in Resources */ = {isa = PBXBuildFile; fileRef = 6EE984BA0D2883118A314995 /* x-s10.png */; };
+		3FFC0CA1F13EE5D833ACE10D /* SpeedTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A1F29F836D829FF151580F1 /* SpeedTest.swift */; };
 		47E91F59FD2786161AE18983 /* FileKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4156324A0011669D81945253 /* FileKind.swift */; };
 		4B2911E0EF36F685DA2B6559 /* RatingReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 034F0768CA28BB91F41E295B /* RatingReader.swift */; };
 		52DFA93ACDE81F419FDC78E1 /* WiFiProfileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F154F8B6FDDE9B85769978E /* WiFiProfileTests.swift */; };
 		5491ABBDDDE279280C6CEFEB /* gfx100-ii.png in Resources */ = {isa = PBXBuildFile; fileRef = E230CED0B095DA1A40E76964 /* gfx100-ii.png */; };
 		55F2BDEA559A9C1425122AA5 /* gfx100s-ii.png in Resources */ = {isa = PBXBuildFile; fileRef = 9FCF4B68E0D799C7AFB1172D /* gfx100s-ii.png */; };
 		578990EA30FC9C7EDAA3957F /* data.c in Sources */ = {isa = PBXBuildFile; fileRef = C77C9107AC96E9ED67F3927C /* data.c */; settings = {COMPILER_FLAGS = "-w"; }; };
+		58BBBFC1C3B321912247F9CA /* SpeedTestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2520FC1BF37AA3A97C40EA /* SpeedTestView.swift */; };
 		5B157B091ED65DADE22647AF /* unrated.jpg in Resources */ = {isa = PBXBuildFile; fileRef = DA02738B5D2B37AEEFE6AD12 /* unrated.jpg */; };
 		5DEF302C671866C107022A35 /* WiFiWaitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5725DEFDAD9874AC094E1A95 /* WiFiWaitTests.swift */; };
 		6385437DAB2E42C49BF18F05 /* fuji_data.c in Sources */ = {isa = PBXBuildFile; fileRef = 77D2565EE6392D9EDA60E077 /* fuji_data.c */; settings = {COMPILER_FLAGS = "-w"; }; };
@@ -144,6 +146,7 @@
 		46D6D60D1076AFBA7B53EF98 /* fujiptp.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = fujiptp.h; sourceTree = "<group>"; };
 		482A67B6C4AD8BB042E32CA7 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		4987A3F644A1AD7E011A9FF2 /* exif.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = exif.h; sourceTree = "<group>"; };
+		4A1F29F836D829FF151580F1 /* SpeedTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedTest.swift; sourceTree = "<group>"; };
 		4B8C508086342D9D56A5B687 /* ScreenAwake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenAwake.swift; sourceTree = "<group>"; };
 		509FD7CE29F6AD83D2738FFB /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		539712BA2F14E37483F7614C /* DownlinkTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = DownlinkTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -193,6 +196,7 @@
 		C624C9C0C466401D11561FBD /* libpict.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libpict.h; sourceTree = "<group>"; };
 		C77C9107AC96E9ED67F3927C /* data.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = data.c; sourceTree = "<group>"; };
 		C7931188FEC6C21C9B8E40A3 /* cl_stuff.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = cl_stuff.h; sourceTree = "<group>"; };
+		CF2520FC1BF37AA3A97C40EA /* SpeedTestView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedTestView.swift; sourceTree = "<group>"; };
 		D040CDFED76737FC470ED257 /* ptp.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ptp.h; sourceTree = "<group>"; };
 		D1F7401C01E871D5C5199FD5 /* cl_bind.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = cl_bind.h; sourceTree = "<group>"; };
 		D534ABE6A978F969797CE726 /* cl_ops.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = cl_ops.h; sourceTree = "<group>"; };
@@ -441,6 +445,7 @@
 				7EFC2FE26A51D1CF18A4F492 /* RemoteView.swift */,
 				340D330F7144F60B79D3BE92 /* SettingsView.swift */,
 				EFDB4D87F4F16F6DEFD6041E /* SizePicker.swift */,
+				CF2520FC1BF37AA3A97C40EA /* SpeedTestView.swift */,
 				639454A4F9AB8C06D2174B89 /* Theme.swift */,
 				E5EA40667839BFDD0623F6BD /* TransferView.swift */,
 			);
@@ -456,6 +461,7 @@
 				DCB1E961DE4F4E29EE4763A0 /* PhotoFilter.swift */,
 				034F0768CA28BB91F41E295B /* RatingReader.swift */,
 				294C5591BAE03B279D4C89D5 /* SaveQueue.swift */,
+				4A1F29F836D829FF151580F1 /* SpeedTest.swift */,
 				42990555C65918F56BF5777C /* TransferMeter.swift */,
 				75502269A484382BE635225D /* TransferQueue.swift */,
 				222548117EE92549BF3AEC88 /* TransferSize.swift */,
@@ -636,6 +642,8 @@
 				FDA4C698ACECD280564EA800 /* ScreenAwake.swift in Sources */,
 				E4B8CD75192851460ACBDA43 /* SettingsView.swift in Sources */,
 				97E40C6D61DD569C1BAFB675 /* SizePicker.swift in Sources */,
+				3FFC0CA1F13EE5D833ACE10D /* SpeedTest.swift in Sources */,
+				58BBBFC1C3B321912247F9CA /* SpeedTestView.swift in Sources */,
 				C49A10E500F76F07DAA4A467 /* Theme.swift in Sources */,
 				88D092C0F821E033AFD25128 /* TransferMeter.swift in Sources */,
 				63E802574106702B57832EC0 /* TransferQueue.swift in Sources */,
