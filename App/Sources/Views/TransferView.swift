@@ -33,7 +33,7 @@ struct TransferView: View {
         .animation(.smooth(duration: 0.5), value: showsLibrary)
         .sheet(isPresented: $showingDateRange) { DateRangeSheet() }
         .fullScreenCover(item: $lightbox) { target in
-            Lightbox(items: library.matching, selection: target.id)
+            Lightbox(items: target.items, selection: target.id)
                 .zoomTransition(sourceID: target.id, in: zoom)
         }
         .onChange(of: queue.isRunning) { _, running in
@@ -67,7 +67,7 @@ struct TransferView: View {
     private var libraryScreen: some View {
         ScrollView {
             LibrarySection(showingDateRange: $showingDateRange, zoom: zoom) { item in
-                lightbox = LightboxTarget(id: item.id)
+                lightbox = LightboxTarget(id: item.id, items: library.matching)
             }
             .padding(.top, 4)
             .padding(.bottom, 24)
@@ -101,7 +101,13 @@ struct TransferView: View {
     }
 }
 
-struct LightboxTarget: Identifiable { let id: UInt32 }
+/// The photo opened full screen, and the photos you can swipe through: the ones showing when
+/// it opened. Taken then, so the lightbox keeps them (and its Close button) whatever the
+/// listing does meanwhile.
+struct LightboxTarget: Identifiable {
+    let id: UInt32
+    let items: [CameraItem]
+}
 
 // MARK: - Top bar
 

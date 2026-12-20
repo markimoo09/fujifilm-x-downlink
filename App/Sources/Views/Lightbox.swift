@@ -2,6 +2,11 @@ import SwiftUI
 
 /// Full-screen look at the matching photos before you send them. Swipe between them;
 /// select one for the transfer from here as well as from the grid.
+///
+/// `items` are the photos showing when it opened, kept as they were: a transfer saving photos,
+/// or the card being read again, can take the open photo out of the grid's list, and the
+/// lightbox used to lose it, and with it its Close button (a black screen with no way out).
+/// It closes by itself once none of them is on the card any more.
 struct Lightbox: View {
     @Environment(CameraLibrary.self) private var library
     @Environment(\.dismiss) private var dismiss
@@ -24,19 +29,31 @@ struct Lightbox: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
 
-            if !chromeHidden, let current {
+            if !chromeHidden {
                 VStack {
                     topBar
                     Spacer()
-                    InfoBar(item: current)
+                    if let current { InfoBar(item: current) }
                 }
                 .transition(.opacity)
             }
         }
         .statusBarHidden(chromeHidden)
+        .onChange(of: allGone) { _, gone in if gone { dismiss() } }
     }
 
-    private var current: CameraItem? { items.first { $0.id == selection } }
+    /// The open photo as the library knows it now (its rating, whether it's on this iPhone).
+    private var current: CameraItem? {
+        guard let opened = items.first(where: { $0.id == selection }) else { return nil }
+        return library.items.first { $0.object.stableKey == opened.object.stableKey } ?? opened
+    }
+
+    /// None of the photos is listed any more, and the card isn't being read: they've gone.
+    private var allGone: Bool {
+        guard !library.isScanning else { return false }
+        let listed = Set(library.items.map(\.object.stableKey))
+        return !items.contains { listed.contains($0.object.stableKey) }
+    }
 
     private var topBar: some View {
         HStack {
