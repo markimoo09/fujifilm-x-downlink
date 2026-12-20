@@ -198,7 +198,11 @@ final class LibraryEdgeUITests: XCTestCase {
     /// does after a goodbye, until OK is pressed), the app, and the whole card listed.
     private func launchListed() -> XCUIApplication? {
         // The previous test's app first, so it can't take the restarted camera.
-        XCUIApplication().terminate()
+        // terminate() on a new XCUIApplication does nothing to an app an earlier test launched;
+        // activate() takes hold of the running app (or starts one) so terminate() can end it.
+        let previous = XCUIApplication()
+        previous.activate()
+        previous.terminate()
         handshake("restart-camera")
         let app = launchApp()
         guard app.buttons["Back"].waitForExistence(timeout: 90) else {

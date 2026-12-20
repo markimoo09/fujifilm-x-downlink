@@ -17,7 +17,11 @@ final class ConnectionLifecycleUITests: XCTestCase {
         // A fresh camera for every test: on and link capped, not holding the door after an
         // earlier test's goodbye. The last test's app goes first, or it could reconnect to the
         // restarted camera ahead of this one.
-        XCUIApplication().terminate()
+        // terminate() on a new XCUIApplication does nothing to an app an earlier test launched;
+        // activate() takes hold of the running app (or starts one) so terminate() can end it.
+        let previous = XCUIApplication()
+        previous.activate()
+        previous.terminate()
         handshake("restart-camera")
     }
 

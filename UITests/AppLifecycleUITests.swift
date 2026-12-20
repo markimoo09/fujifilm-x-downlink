@@ -26,7 +26,11 @@ final class AppLifecycleUITests: XCTestCase {
         // vcam lets only its first client in without "Press OK on the camera"; every test after
         // the first would sit at that prompt. A restarted camera stands in for pressing OK. The
         // last test's app goes first, or it would reconnect to the restarted camera ahead of this one.
-        XCUIApplication().terminate()
+        // terminate() on a new XCUIApplication does nothing to an app an earlier test launched;
+        // activate() takes hold of the running app (or starts one) so terminate() can end it.
+        let previous = XCUIApplication()
+        previous.activate()
+        previous.terminate()
         handshake("restart-camera")
     }
 
