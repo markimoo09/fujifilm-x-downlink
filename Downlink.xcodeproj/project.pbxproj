@@ -101,6 +101,7 @@
 		FA6F959DC9626FDB97BB4A28 /* ThumbnailHeaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A37BED820DAE64C4B984C046 /* ThumbnailHeaderTests.swift */; };
 		FD4E1960BA5522A8DBC125E9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 509FD7CE29F6AD83D2738FFB /* Assets.xcassets */; };
 		FDA4C698ACECD280564EA800 /* ScreenAwake.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B8C508086342D9D56A5B687 /* ScreenAwake.swift */; };
+		FE3D9689472D5FF03C89F3A4 /* AppLifecycleUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB85CE722D051DD009CBA830 /* AppLifecycleUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -210,6 +211,7 @@
 		C624C9C0C466401D11561FBD /* libpict.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libpict.h; sourceTree = "<group>"; };
 		C77C9107AC96E9ED67F3927C /* data.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = data.c; sourceTree = "<group>"; };
 		C7931188FEC6C21C9B8E40A3 /* cl_stuff.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = cl_stuff.h; sourceTree = "<group>"; };
+		CB85CE722D051DD009CBA830 /* AppLifecycleUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLifecycleUITests.swift; sourceTree = "<group>"; };
 		CF2520FC1BF37AA3A97C40EA /* SpeedTestView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedTestView.swift; sourceTree = "<group>"; };
 		D040CDFED76737FC470ED257 /* ptp.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ptp.h; sourceTree = "<group>"; };
 		D1F7401C01E871D5C5199FD5 /* cl_bind.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = cl_bind.h; sourceTree = "<group>"; };
@@ -321,6 +323,7 @@
 		771A0846EAE1574B9E15080A /* UITests */ = {
 			isa = PBXGroup;
 			children = (
+				CB85CE722D051DD009CBA830 /* AppLifecycleUITests.swift */,
 				644EB77A81A48505AAFC8B19 /* ConnectionLifecycleUITests.swift */,
 				A32E8A370BB2AF28379FD732 /* LibraryEdgeUITests.swift */,
 				09A427C4B6D0773098C2F8DA /* PhotoSizeUITests.swift */,
@@ -639,6 +642,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FE3D9689472D5FF03C89F3A4 /* AppLifecycleUITests.swift in Sources */,
 				109932807A93A9CC1EFCBD6C /* ConnectionLifecycleUITests.swift in Sources */,
 				550C440660E12ACD16AEF6A7 /* LibraryEdgeUITests.swift in Sources */,
 				7101482FB109E20A395125CF /* PhotoSizeUITests.swift in Sources */,
