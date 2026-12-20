@@ -76,6 +76,47 @@ final class AppLifecycleUITests: XCTestCase {
         XCTAssertEqual(rememberedTransfers(app), cardSize, "the transfer history doesn't hold each photo exactly once")
     }
 
+    /// Leave mid-transfer for longer than iOS lets an app run in the background (shortened here
+    /// to 24 s; the simulator never runs out): the transfer pauses at a photo, the camera gets a
+    /// proper goodbye before the app would be suspended, and back in the app the same transfer
+    /// carries on and saves every photo exactly once.
+    func testLeavingTheAppPastItsBackgroundTimePausesSaysGoodbyeAndCarriesOn() throws {
+        let app = launchApp(extra: ["-downlink.backgroundSeconds", "24"])
+        waitForLibrary(app)
+        startTransferOfEverything(app)
+        waitUntilReached(app, 3)
+
+        XCUIDevice.shared.press(.home)
+        // Pauses from 9 s away (15 s left), says goodbye at 19 s (5 s left).
+        sleep(22)
+        // vcam asks for OK on the camera after a goodbye; a restarted camera stands in for it.
+        handshake("restart-camera")
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        attachScreenshot(app, "bg-budget-back")
+
+        let done = app.staticTexts["\(cardSize) saved to Photos."]
+        let finished = done.waitForExistence(timeout: 400)
+        if !finished { attachScreenshot(app, "bg-budget-stuck") }
+        XCTAssertTrue(finished, "the transfer didn't carry on to every photo after the goodbye (\(anySummary(app).exists ? anySummary(app).label : runningTitle(app) ?? "nothing showing"))")
+        XCTAssertEqual(rememberedTransfers(app), cardSize, "the transfer history doesn't hold each photo exactly once")
+
+        // In order: paused, said goodbye, carried on as the same run.
+        handshake("app-log")
+        let log = try String(contentsOf: try XCTUnwrap(signalDir).appendingPathComponent("app-log.txt"), encoding: .utf8)
+        let run = log.components(separatedBy: "Transfer requested").last ?? ""
+        let steps = ["Pausing the transfer", "Transfer paused", "App in background: closing the camera session", "Resuming the transfer"]
+        var from = run.startIndex
+        for step in steps {
+            guard let found = run.range(of: step, range: from..<run.endIndex) else {
+                note("bg-budget-log.txt", run)
+                return XCTFail("the log doesn't show \"\(step)\" after the steps before it")
+            }
+            from = found.upperBound
+        }
+        XCTAssertFalse(run.contains("Transfer requested"), "a second transfer was started instead of carrying on")
+    }
+
     // MARK: 2. Leaving the app while connected and idle
 
     /// A quick look at another app (8 s) doesn't cost the connection: back in the app, the photos
@@ -410,7 +451,7 @@ final class AppLifecycleUITests: XCTestCase {
 
     // MARK: Helpers
 
-    private func launchApp(fresh: Bool = true, allowPhotos: Bool = true) -> XCUIApplication {
+    private func launchApp(fresh: Bool = true, allowPhotos: Bool = true, extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         if allowPhotos {
             addUIInterruptionMonitor(withDescription: "Permissions") { alert in
@@ -425,6 +466,7 @@ final class AppLifecycleUITests: XCTestCase {
         app.launchArguments += ["-downlink.cameraIP", address, "-downlink.method", "bluetooth"]
         // Without the flag the ledger and the filter from the last run are kept, as for a person.
         if fresh { app.launchArguments += ["-downlink.uitest", "1"] }
+        app.launchArguments += extra
         app.launch()
         return app
     }

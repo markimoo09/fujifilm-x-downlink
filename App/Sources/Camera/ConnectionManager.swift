@@ -731,31 +731,66 @@ final class ConnectionManager {
     ///
     /// Only a live session is closed. Bluetooth and any setup in progress are left alone,
     /// because joining the camera's Wi-Fi by hand means leaving for the Settings app, and
-    /// the camera may switch its Wi-Fi off if Bluetooth goes. A running transfer keeps its
-    /// session, so it can carry on for as long as iOS allows.
-    func appDidEnterBackground(transferRunning: @escaping () -> Bool) {
+    /// the camera may switch its Wi-Fi off if Bluetooth goes.
+    ///
+    /// A running transfer carries on in the background while there's time, then pauses at a
+    /// photo boundary before the goodbye, and carries on once you're back (TransferQueue). It
+    /// used to keep its session open through the suspension, which is what leaves the camera
+    /// refusing the next connection.
+    func appDidEnterBackground(transfer: BackgroundTransfer) {
         guard phase == .connected, session != nil, backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Keep the camera connected") { [weak self] in
-            // Out of time sooner than expected: start the goodbye and let iOS suspend the app.
+            // Out of time sooner than expected: stop the transfer, start the goodbye, and let
+            // iOS suspend the app.
             guard let self else { return }
-            if !transferRunning() { self.closeForBackground() }
+            if transfer.isRunning() { transfer.pause(true) }
+            self.closeForBackground()
             self.endBackgroundTask()
         }
+        let entered = Date()
         Log.shared.info("App in background: staying connected while iOS allows")
         backgroundGoodbye = Task { [weak self] in
             // The goodbye takes a few hundredths of a second; leave it plenty.
-            while !Task.isCancelled, UIApplication.shared.backgroundTimeRemaining > 5 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            while !Task.isCancelled {
+                let left = Self.backgroundTimeRemaining(since: entered)
+                if left <= Self.goodbyeLead { break }
+                if left <= Self.pauseLead, transfer.isRunning() {
+                    // Time to stop at the next photo boundary; near the end, at once (the photo
+                    // under way is sent again).
+                    transfer.pause(left <= Self.cutLead)
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
             }
             guard !Task.isCancelled, let self else { return }
             self.backgroundGoodbye = nil
-            if transferRunning() {
-                Log.shared.info("App about to be suspended mid-transfer; keeping the session")
-                self.endBackgroundTask()
-            } else {
-                self.closeForBackground()
-            }
+            if transfer.isRunning() { transfer.pause(true) } // still saving its last photo, or out of time early
+            self.closeForBackground()
         }
+    }
+
+    /// A transfer the background goodbye pauses first (see `appDidEnterBackground`).
+    struct BackgroundTransfer {
+        var isRunning: () -> Bool
+        /// Stop once the photo under way is saved, or with `true` at once.
+        var pause: (_ now: Bool) -> Void
+    }
+
+    /// Seconds of background time left when a transfer is asked to stop at its next photo, when
+    /// it's stopped mid-photo instead, and when the session is closed. A photo takes a few
+    /// seconds to come across and be saved.
+    private static let pauseLead: TimeInterval = 15
+    private static let cutLead: TimeInterval = 9
+    private static let goodbyeLead: TimeInterval = 5
+
+    /// How much longer iOS lets the app run in the background. Tests can make it shorter
+    /// (`-downlink.backgroundSeconds 20`): the simulator never runs out.
+    private static func backgroundTimeRemaining(since entered: Date) -> TimeInterval {
+        let left = UIApplication.shared.backgroundTimeRemaining
+        #if DEBUG
+        let budget = UserDefaults.standard.double(forKey: "downlink.backgroundSeconds")
+        if budget > 0 { return min(left, budget - Date().timeIntervalSince(entered)) }
+        #endif
+        return left
     }
 
     @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
@@ -770,12 +805,11 @@ final class ConnectionManager {
         session = nil
         bluetooth.forgetAccessPointState()
         disconnect()
-        closing = Task {
-            CameraSession.requestCancel()
-            await s.close(graceful: true)
-            CameraSession.clearCancel()
+        sayGoodbye(to: s)
+        let goodbye = closing
+        Task {
+            await goodbye?.value
             self.endBackgroundTask()
-            self.closing = nil
         }
     }
 

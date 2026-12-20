@@ -173,6 +173,7 @@ final class TransferQueue {
         summary = nil
         runID += 1
         pausedReason = nil
+        resumeWhenPaused = false
         unfinished = nil
         record = UnfinishedRun(camera: connection.cameraName, keys: entries.map(\.id), started: Date())
         runStore.save(record!)
@@ -186,23 +187,50 @@ final class TransferQueue {
         // download of this run before its first byte.
         CameraSession.clearCancel()
         library.holdSinceLastTransfer()
-        task = Task { await run() }
+        pauseCut = false
+        task = Task {
+            await run()
+            // You came back while it was pausing: it paused, and now carries on.
+            if resumeWhenPaused {
+                resumeWhenPaused = false
+                resume()
+            }
+        }
     }
+
+    /// The photo under way was stopped for a pause (`pause(now: true)`).
+    @ObservationIgnored private var pauseCut = false
+    /// `resume()` came while the run was still on its way to pausing.
+    @ObservationIgnored private var resumeWhenPaused = false
 
     /// Pauses the run, keeping the rest as this same run (on disk too). It stops once the photo
     /// under way is saved, or with `now` at once, giving that photo back to be sent again.
     /// `resume()` carries on with the photos it hadn't sent; if the app is ended meanwhile, the
     /// next launch offers to carry on instead (see `unfinished`). Meant for the app going to the
     /// background: pause before the session is closed for suspension, resume once it's back.
+    /// Asked again with `now` while it waits for the photo under way, it stops that photo too
+    /// (the app is about to be suspended).
     func pause(reason: String, now: Bool = false) {
-        guard isRunning, pausedReason == nil else { return }
-        Log.shared.info("Pausing the transfer: \(reason)")
-        pausedReason = reason
-        if now { CameraSession.requestCancel() }
+        guard isRunning else { return }
+        if pausedReason == nil {
+            Log.shared.info("Pausing the transfer: \(reason)")
+            pausedReason = reason
+        }
+        if now, !pauseCut {
+            pauseCut = true
+            Log.shared.info("Stopping the photo under way for the pause")
+            CameraSession.requestCancel()
+        }
     }
 
-    /// Carries on a paused run with the photos it hadn't sent, as the same run and card.
+    /// Carries on a paused run with the photos it hadn't sent, as the same run and card. Called
+    /// while the run is still on its way to pausing, it carries on once it has paused (the
+    /// photo under way may have been stopped, so it can't simply be told to keep going).
     func resume() {
+        if isRunning {
+            if pausedReason != nil { resumeWhenPaused = true }
+            return
+        }
         guard isPaused else { return }
         Log.shared.info("Resuming the transfer")
         pausedReason = nil
@@ -215,6 +243,7 @@ final class TransferQueue {
     /// ended (the button fades out), leave the camera's stop flag set with no run to clear it,
     /// and make the next run skip every photo.
     func cancel() {
+        resumeWhenPaused = false
         if isPaused {
             pausedReason = nil
             finish(camera: connection.cameraName, stopped: true)

@@ -31,8 +31,16 @@ struct DownlinkApp: App {
                 .preferredColorScheme(.dark)
                 .onChange(of: connection.connectionGeneration) { _, _ in library.connectionChanged() }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { connection.appDidBecomeActive() }
-                    if phase == .background { connection.appDidEnterBackground(transferRunning: { [queue] in queue.isRunning }) }
+                    if phase == .active {
+                        connection.appDidBecomeActive()
+                        // A transfer paused for the background carries on (and waits for the camera).
+                        queue.resume()
+                    }
+                    if phase == .background {
+                        connection.appDidEnterBackground(transfer: .init(
+                            isRunning: { [queue] in queue.isRunning },
+                            pause: { [queue] now in queue.pause(reason: "Downlink was in the background", now: now) }))
+                    }
                 }
         }
     }

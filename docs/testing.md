@@ -28,5 +28,9 @@ DERIVED_DATA=/tmp/dd-a VCAM_NAME=vcam-a VCAM_PORT=57740 VCAM_RATE=48mbit \
 ```
 
 The app reaches that camera at `127.0.0.1:57740` (Settings → Camera address; the UI tests pass it in). A test can
-ask the host to `restart-camera`, `stop-camera`, `start-camera`, `slow-link` or `fast-link` (see `handshake` in
-`UITests/TransferFlowUITests.swift`), or run any `HOST_HOOKS/host-*` script, e.g. to change the card.
+ask the host to `restart-camera`, `stop-camera`, `start-camera`, `slow-link` or `fast-link`, or `app-log` (copies the
+app's log to `app-log.txt` in the signal folder; see `handshake` in `UITests/TransferFlowUITests.swift`), or run any
+`HOST_HOOKS/host-*` script, e.g. to change the card.
+
+The simulator never runs out of background time under XCUITest. Launch with `-downlink.backgroundSeconds 24` (debug
+builds) to give the app a shorter budget, so the pause and goodbye before suspension happen in a test.

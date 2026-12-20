@@ -13,7 +13,8 @@
 #                        idle simulators keep the Mac busy)
 # Builds run at low priority on 4 cores without parallel test clones, so the Mac stays usable, and
 # a failure doesn't start a sysdiagnose (which held runs up for ten minutes).
-# Handshakes a test can ask for: restart-camera, stop-camera, start-camera, slow-link, fast-link.
+# Handshakes a test can ask for: restart-camera, stop-camera, start-camera, slow-link, fast-link,
+# and app-log (copies the app's log to app-log.txt in the signal folder).
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CARD="$1"; UDID="$2"; shift 2
@@ -22,6 +23,7 @@ PORT="${VCAM_PORT:-55740}"
 if [ "$PORT" = 55740 ]; then ADDRESS=127.0.0.1; else ADDRESS="127.0.0.1:$PORT"; fi
 SIG="${TMPDIR:-/tmp}/downlink-uitest-signals-$NAME"
 rm -rf "$SIG"; mkdir -p "$SIG"
+BUNDLE=$(grep '^PRODUCT_BUNDLE_IDENTIFIER' "$ROOT/Config/Signing.xcconfig" | sed 's/.*= *//')
 VCAM_NAME="$NAME" VCAM_PORT="$PORT" "$ROOT/Tools/vcam.sh" "$CARD" xapp
 sleep 2
 
@@ -37,6 +39,7 @@ sleep 2
         stop-camera) echo "[host] camera off"; docker stop -t 1 "$NAME" >/dev/null ;;
         start-camera) echo "[host] camera on"; docker start "$NAME" >/dev/null; sleep 1 ;;
         fast-link) echo "[host] link cap lifted"; docker exec "$NAME" tc qdisc del dev eth0 root 2>/dev/null || true ;;
+        app-log) c=$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data 2>/dev/null) && cp "$c/Documents/downlink-log.txt" "$SIG/app-log.txt" 2>/dev/null; echo "[host] app log copied" ;;
         slow-link) echo "[host] link capped"; docker exec "$NAME" tc qdisc replace dev eth0 root tbf rate "${VCAM_RATE:-48mbit}" burst 512kb latency 500ms 2>/dev/null || true ;;
         host-*) if [ -n "$HOST_HOOKS" ] && [ -x "$HOST_HOOKS/$step" ]; then echo "[host] $step"; "$HOST_HOOKS/$step" "$NAME" || true; else echo "[host] no hook for $step"; fi ;;
         *) echo "[host] unknown handshake $step" ;;
@@ -55,7 +58,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-BUNDLE=$(grep '^PRODUCT_BUNDLE_IDENTIFIER' "$ROOT/Config/Signing.xcconfig" | sed 's/.*= *//')
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl privacy "$UDID" grant photos-add "$BUNDLE" 2>/dev/null || true
 
