@@ -22,11 +22,19 @@ struct PhotoFilter: Codable, Equatable, Sendable {
             case .today: return "Today"
             case .last7Days: return "Last 7 days"
             case .sinceLastTransfer: return "Since last transfer"
-            case .range(let from, let to):
+            case .range:
+                guard let d = days else { return "" }
                 let f = DateFormatter()
                 f.dateFormat = "MMM d"
-                return Calendar.current.isDate(from, inSameDayAs: to) ? f.string(from: from) : "\(f.string(from: from)) – \(f.string(from: to))"
+                return Calendar.current.isDate(d.from, inSameDayAs: d.to) ? f.string(from: d.from) : "\(f.string(from: d.from)) – \(f.string(from: d.to))"
             }
+        }
+
+        /// A chosen range, earlier day first: one saved the wrong way round ("Dec 20 – Dec 19",
+        /// which matched nothing) still means the days between.
+        var days: (from: Date, to: Date)? {
+            guard case .range(let a, let b) = self else { return nil }
+            return a <= b ? (a, b) : (b, a)
         }
     }
 
@@ -40,9 +48,11 @@ struct PhotoFilter: Codable, Equatable, Sendable {
         case .today: return calendar.startOfDay(for: now)
         case .last7Days: return calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now))
         case .sinceLastTransfer: return lastTransfer
-        case .range(let from, _): return calendar.startOfDay(for: from)
+        case .range: return days.map { calendar.startOfDay(for: $0.from) }
         }
     }
+
+    private var days: (from: Date, to: Date)? { date.days }
 
     func matchesKind(_ kind: FileKind) -> Bool { kinds.isEmpty || kinds.contains(kind) }
 
@@ -60,7 +70,7 @@ struct PhotoFilter: Codable, Equatable, Sendable {
         default:
             guard let captured else { return false }
             if let lower = earliestDate(lastTransfer: lastTransfer, now: now, calendar: calendar), captured < lower { return false }
-            if case .range(_, let to) = date {
+            if let to = days?.to {
                 let endOfDay = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: to))!
                 if captured >= endOfDay { return false }
             }

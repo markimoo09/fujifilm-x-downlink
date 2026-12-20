@@ -193,4 +193,17 @@ final class TransferFixTests: XCTestCase {
         XCTAssertNotNil(library.lastTransferDate)
     }
 
+    // MARK: Choose dates (L4)
+
+    /// A range saved the wrong way round reads, and filters, the right way round.
+    func testAReversedRangeReadsTheRightWayRound() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let d18 = cal.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 15))!
+        let d20 = cal.date(from: DateComponents(year: 2026, month: 12, day: 20))!
+        let reversed = PhotoFilter.DateFilter.range(from: d20, to: d18)
+        XCTAssertEqual(reversed.label, "Dec 18 – Dec 20")
+        let filter = PhotoFilter(ratings: [], kinds: [], date: reversed)
+        XCTAssertEqual(filter.earliestDate(lastTransfer: nil, calendar: cal), cal.startOfDay(for: d18))
+    }
 }

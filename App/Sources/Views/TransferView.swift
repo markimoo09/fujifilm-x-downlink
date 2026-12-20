@@ -401,13 +401,16 @@ struct DateRangeSheet: View {
                 DatePicker("From", selection: $from, displayedComponents: .date)
                 DatePicker("To", selection: $to, in: from..., displayedComponents: .date)
             }
+            // To only offers days from From on, but didn't follow From past it: Apply then saved
+            // "Dec 20 – Dec 19", which matched nothing.
+            .onChange(of: from) { _, from in if to < from { to = from } }
             .navigationTitle("Choose dates")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") {
-                        library.filter.date = .range(from: from, to: to)
+                        library.filter.date = .range(from: min(from, to), to: max(from, to))
                         dismiss()
                     }
                     .fontWeight(.semibold)
