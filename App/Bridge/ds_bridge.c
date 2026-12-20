@@ -15,6 +15,7 @@
 #include "fuji.h"
 #include "fujiptp.h"
 #include "ds_bridge.h"
+#include "ds_internal.h"
 
 // Defined in fuji.c but not declared in fuji.h.
 void fuji_ptp_close(struct PtpRuntime *r);
@@ -29,6 +30,8 @@ struct ds_session {
     // Newer bodies only answer GetThumb and GetPartialObject for the picture whose
     // GetObjectInfo came last; otherwise they stay silent. -1 = unknown.
     int64_t info_handle;
+    // What the download loop remembers about this connection (ds_download.c).
+    struct ds_download_state dl;
 };
 
 // libpict calls ptp_panic (noreturn) when the camera sends something it can't parse.
@@ -41,6 +44,9 @@ static _Thread_local jmp_buf *tl_recover = NULL;
 static void drop_after_panic(struct PtpRuntime *r) {
     if (r == NULL) return;
     r->io_kill_switch = 1;
+    // A download's progress hook points into the stack frame the jump just left.
+    r->report_read_progress = NULL;
+    r->userdata = NULL;
     ptpip_device_close(r);
     ptp_mutex_unlock_thread(r);
 }
@@ -167,6 +173,7 @@ static ds_session *open_impl(const char *ip, int port, int mode, const char *cli
     ds_session *s = calloc(1, sizeof(*s));
     if (s == NULL) { *out_rc = DS_ERR_RUNTIME; return NULL; }
     s->info_handle = -1;
+    s->dl = (struct ds_download_state){ .d226 = -1, .window = -1 };
     atomic_store(&g_current, s);
 
     struct PtpRuntime *r = fuji_ptp_new(PTP_IP_USB);
@@ -345,22 +352,49 @@ static int ds_get_thumbnail_impl(ds_session *s, uint32_t handle, uint8_t **out, 
     return rc;
 }
 
-struct download_ctx {
-    ds_chunk_fn fn;
-    void *ctx;
-};
-
-static int download_adapter(void *arg, void *buf, unsigned int len, unsigned int offset, unsigned int total) {
-    struct download_ctx *d = arg;
-    return d->fn(d->ctx, buf, len, offset, total);
-}
-
-static int ds_download_impl(ds_session *s, uint32_t handle, int full_size, ds_chunk_fn fn, void *ctx) {
+static int ds_download_impl(ds_session *s, uint32_t handle, int full_size, const ds_download_opts *opts,
+                            ds_chunk_fn fn, ds_progress_fn progress, void *ctx, ds_download_stats *stats) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     s->r->priv->compress_images_for_smartphone = full_size ? 0 : 1;
-    struct download_ctx d = { .fn = fn, .ctx = ctx };
     s->info_handle = -1;
-    return fuji_download_file(s->r, (int)handle, download_adapter, &d);
+    return ds_download_run(s->r, &s->dl, handle, opts, fn, progress, ctx, stats);
+}
+
+static int ds_get_object_prop_impl(ds_session *s, uint32_t handle, uint32_t prop, uint8_t *out, uint32_t capacity, uint32_t *out_len) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    *out_len = 0;
+    struct PtpRuntime *r = s->r;
+    ptp_mutex_lock(r);
+    struct PtpCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.code = PTP_OC_MTP_GetObjectPropValue;
+    cmd.param_length = 2;
+    cmd.params[0] = handle;
+    cmd.params[1] = prop;
+    // One read, not Fuji's three retries: an unknown command shouldn't hold the camera for long.
+    int saved = r->response_wait_default;
+    r->response_wait_default = 0;
+    int rc = ptp_send(r, &cmd);
+    r->response_wait_default = saved;
+    s->info_handle = -1;
+    uint16_t type = 0;
+    if (rc == 0 && r->data_filled_length >= 12) ptp_read_u16(r->data + 4, &type);
+    if (type == PTP_PACKET_TYPE_DATA) {
+        uint32_t n = ptp_get_payload_length(r);
+        if (n > capacity) n = capacity;
+        memcpy(out, ptp_get_payload(r), n);
+        *out_len = n;
+    }
+    ptp_mutex_unlock(r);
+    return rc;
+}
+
+static int ds_end_downloads_impl(ds_session *s) {
+    if (s == NULL) return DS_ERR_NO_SESSION;
+    ptp_mutex_lock(s->r);
+    int rc = ds_download_end(s->r, &s->dl);
+    ptp_mutex_unlock(s->r);
+    return rc;
 }
 
 static int ds_poll_impl(ds_session *s) {
@@ -373,6 +407,7 @@ static int ds_liveview_start_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     ptp_mutex_lock(s->r);
     s->info_handle = -1;
+    s->dl.d226 = -1; // switching modes may set it
     int rc = fuji_config_liveview(s->r);
     ptp_mutex_unlock(s->r);
     return rc;
@@ -397,6 +432,7 @@ static int ds_liveview_stop_impl(ds_session *s) {
     if (s == NULL) return DS_ERR_NO_SESSION;
     ptp_mutex_lock(s->r);
     s->info_handle = -1;
+    s->dl.d226 = -1; // back in the gallery, setup has set it to 0
     int rc = fuji_end_liveview(s->r);
     if (rc == 0) rc = fuji_config_image_gallery(s->r);
     ptp_mutex_unlock(s->r);
@@ -449,10 +485,34 @@ int ds_get_thumbnail(ds_session *s, uint32_t handle, uint8_t **out, uint32_t *ou
 }
 
 int ds_download(ds_session *s, uint32_t handle, int full_size, ds_chunk_fn fn, void *ctx) {
+    return ds_download_ex(s, handle, full_size, NULL, fn, NULL, ctx, NULL);
+}
+
+int ds_download_ex(ds_session *s, uint32_t handle, int full_size, const ds_download_opts *opts,
+                   ds_chunk_fn fn, ds_progress_fn progress, void *ctx, ds_download_stats *stats) {
     GUARD_BEGIN(s)
-    int rc = ds_download_impl(s, handle, full_size, fn, ctx);
+    int rc = ds_download_impl(s, handle, full_size, opts, fn, progress, ctx, stats);
     GUARD_END()
     return rc;
+}
+
+int ds_end_downloads(ds_session *s) {
+    GUARD_BEGIN(s)
+    int rc = ds_end_downloads_impl(s);
+    GUARD_END()
+    return rc;
+}
+
+int ds_get_object_prop(ds_session *s, uint32_t handle, uint32_t prop, uint8_t *out, uint32_t capacity, uint32_t *out_len) {
+    GUARD_BEGIN(s)
+    int rc = ds_get_object_prop_impl(s, handle, prop, out, capacity, out_len);
+    GUARD_END()
+    return rc;
+}
+
+int ds_is_usable(ds_session *s) {
+    if (s == NULL || s->poisoned) return 0;
+    return !s->r->io_kill_switch && !s->r->operation_kill_switch;
 }
 
 int ds_poll(ds_session *s) {

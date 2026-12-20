@@ -35,3 +35,25 @@ the wire are bounds-checked before use. Patched spots are marked `// Downlink:` 
   only parsed when `ptp_send` succeeded; AutoSave EXIF reads clamp copies to their buffers.
 - `libfuji/fuji_data.c`: `fuji_register_device_info` checks every read against the payload and
   entry length and returns an error instead of aborting on malformed data.
+
+## Local additions
+
+- The app downloads files with its own variant of libfuji's `fuji_download_file_ex`, in
+  `App/Bridge/ds_download.c` (`fuji_download_file_ex` itself is unchanged and unused). By default
+  it has the same conversation (GetObjectInfo, then GetPartialObject 1 MiB at a time). On top:
+  - the request size and method are chosen at run time: GetPartialObject in any size up to
+    60 MiB, the whole file in one GetPartialObject, standard GetObject, or the size the camera's
+    0xD235 suggests (read once per connection, used only if it is a 4-byte value from 1 MiB to
+    libpict's `PTP_MAX_RECEIVE_SIZE` less 128 KiB). libpict's 64 MB cap on one transaction holds
+    for all of them;
+  - in a batch, 0xD226 (resize for phones) is written only when it changes and set back to 0 at
+    the end (`ds_end_downloads`), instead of before and after every file;
+  - libpict's `report_read_progress` hook gives progress inside a request and the time to first
+    byte of every request (logged per request). A stop with more than 1 MiB of a request still to
+    come stops reading at once; the connection is then out of step and the app reconnects;
+  - after a short answer the next request starts on a 512-byte boundary;
+  - resuming at a byte offset (rounded down to 512) if the file's size hasn't changed.
+  One fix is marked `// Downlink:` there: on the camera-Wi-Fi-menu transport libfuji returned the
+  result of its clean-up instead of the download's, so a failed download looked like a success.
+- `ds_get_object_prop` in `App/Bridge/ds_bridge.c` sends MTP GetObjectPropValue (0x9803) for the
+  speed test's one-off ObjectSize probe, with libpict's response retries turned off for that call.

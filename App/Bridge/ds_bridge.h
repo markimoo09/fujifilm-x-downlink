@@ -94,7 +94,79 @@ int ds_get_thumbnail(ds_session *s, uint32_t handle, uint8_t **out, uint32_t *ou
 typedef int (*ds_chunk_fn)(void *ctx, const uint8_t *data, uint32_t length, uint32_t offset, uint32_t total);
 
 /// Download a whole file. full_size=0 lets the camera shrink JPEGs for phones.
+/// Same as ds_download_ex with the default strategy (GetPartialObject, 1 MiB at a time).
 int ds_download(ds_session *s, uint32_t handle, int full_size, ds_chunk_fn fn, void *ctx);
+
+/// How a file is fetched.
+enum {
+    /// GetPartialObject, chunk_size bytes per request (libfuji's way, with 1 MiB).
+    DS_DL_PARTIAL = 0,
+    /// The whole file in one GetPartialObject (pieces of DS_DL_MAX_CHUNK beyond that).
+    DS_DL_WHOLE = 1,
+    /// Standard GetObject (0x1009). Files too big for one transaction, and resumes, fall back
+    /// to DS_DL_WHOLE. A camera that refuses it fails with DS_ERR_CHECK_CODE.
+    DS_DL_GET_OBJECT = 2,
+    /// GetPartialObject in the size the camera's 0xD235 suggests, read once per connection, as
+    /// X App does before its whole-file read. chunk_size when it gives nothing usable.
+    DS_DL_CAMERA_WINDOW = 3,
+};
+
+#define DS_DL_DEFAULT_CHUNK (1u << 20)
+/// The biggest single request: under libpict's 64 MB cap on one transaction, with room for headers.
+#define DS_DL_MAX_CHUNK (60u << 20)
+
+typedef struct {
+    int strategy;            // DS_DL_*
+    /// Bytes per request for DS_DL_PARTIAL, the fallback for DS_DL_CAMERA_WINDOW (0 = 1 MiB).
+    uint32_t chunk_size;
+    /// Resume: carry on from this byte (rounded down to 512), if the file still has expected_size
+    /// bytes. Otherwise it starts over at 0 (the first chunk callback then has offset 0).
+    uint32_t start_offset;
+    uint32_t expected_size;
+    /// 1: set 0xD226 before every file and back to 2 after, as libfuji does. 0: write it only when
+    /// it changes and leave it for the next file; end the batch with ds_end_downloads.
+    int compress_per_file;
+} ds_download_opts;
+
+/// Where the time went, for the log. Times in microseconds.
+typedef struct {
+    uint32_t size;           // file size, as the camera described it
+    uint32_t start_offset;   // where this download started (0 unless resumed)
+    uint32_t received;       // bytes handed to the chunk callback
+    uint32_t requests;       // data requests answered
+    int strategy;            // what was actually used, after any fallback
+    uint32_t window;         // bytes asked for per request
+    uint32_t camera_window;  // the camera's 0xD235 window, if it gave a usable one
+    uint64_t setup_us;       // property changes before GetObjectInfo (0xD226 / 0xD227)
+    uint64_t info_us;        // GetObjectInfo
+    uint64_t first_ttfb_us;  // first request: sent until its first bytes arrived
+    uint64_t first_us;       // first request: sent until all its data was in
+    uint32_t first_bytes;    // how much that request brought
+    uint64_t ttfb_rest_us;   // the other requests' time to first byte, added up
+    uint64_t data_us;        // first request sent until the last data was in
+    uint64_t total_us;       // the whole call
+} ds_download_stats;
+
+/// Called as data arrives, with the file's bytes received so far (including any resumed part).
+typedef void (*ds_progress_fn)(void *ctx, uint32_t done, uint32_t total);
+
+/// ds_download with a chosen strategy, progress as bytes arrive, and timing. opts, progress
+/// and stats may be NULL. stats is filled in on failure too, as far as it got.
+/// A stop (ds_set_cancel) in the middle of a request with more than 1 MiB still to come stops
+/// reading at once; that leaves the connection unusable (see ds_is_usable), so reconnect.
+int ds_download_ex(ds_session *s, uint32_t handle, int full_size, const ds_download_opts *opts,
+                   ds_chunk_fn fn, ds_progress_fn progress, void *ctx, ds_download_stats *stats);
+
+/// After a batch of downloads with compress_per_file = 0: puts 0xD226 back to 0.
+int ds_end_downloads(ds_session *s);
+
+/// 0 once the connection can't be used any more (it broke, or a stop cut a download short).
+int ds_is_usable(ds_session *s);
+
+/// Diagnostics: MTP GetObjectPropValue (0x9803) for one object, e.g. 0xDC04 (ObjectSize).
+/// Waits for one read (about 5 s) instead of libfuji's retries. *out_len is 0 if the answer
+/// carried no data. A camera that ignores it leaves the connection unusable (ds_is_usable).
+int ds_get_object_prop(ds_session *s, uint32_t handle, uint32_t prop, uint8_t *out, uint32_t capacity, uint32_t *out_len);
 
 /// Poll camera events. Doubles as a keep-alive.
 int ds_poll(ds_session *s);
