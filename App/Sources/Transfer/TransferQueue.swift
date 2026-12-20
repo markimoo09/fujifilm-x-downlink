@@ -382,8 +382,8 @@ final class TransferQueue {
     /// order, so the rest are older still. A wide margin (the scan stops after 20): finding a
     /// photo that's there matters more than the seconds, and a camera whose clock was changed
     /// mid-card lists a little out of order. Which end is newest comes from the nearest photos
-    /// at each end the camera will describe (it may refuse the odd entry, such as a folder);
-    /// if that can't be told, the whole list is walked.
+    /// at each end the camera will describe (see `CameraLibrary.listsNewestFirst`); if that
+    /// can't be told, the whole list is walked.
     static func locate(_ keys: Set<String>, notOlderThan oldest: Date?, handles: [UInt32],
                        describe: (UInt32) async throws -> CameraObject?) async throws -> [String: CameraObject] {
         guard !keys.isEmpty, !handles.isEmpty else { return [:] }
@@ -394,14 +394,7 @@ final class TransferQueue {
             described[handle] = object
             return object
         }
-        func nearest(_ end: [UInt32]) async throws -> CameraObject? {
-            for handle in end.prefix(5) { if let object = try await info(handle) { return object } }
-            return nil
-        }
-        var newestFirst: Bool?
-        if let first = try await nearest(handles), let last = try await nearest(Array(handles.reversed())), first.handle != last.handle {
-            newestFirst = CameraLibrary.listsNewestFirst(first: first, last: last)
-        }
+        let newestFirst = try await CameraLibrary.listsNewestFirst(handles: handles, object: info)
         var found: [String: CameraObject] = [:]
         var olderInARow = 0
         for handle in newestFirst == false ? Array(handles.reversed()) : handles {
@@ -545,10 +538,6 @@ final class TransferQueue {
                 if attempts < 3 {
                     Log.shared.error("\(obj.filename): \(error) — retrying")
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
-        if record != nil {
-            record?.saved.insert(obj.stableKey)
-            runStore.save(record!)
-        }
                     continue
                 }
                 entries[index].state = .failed((error as? LocalizedError)?.errorDescription ?? "\(error)")
@@ -556,6 +545,10 @@ final class TransferQueue {
             }
         }
         TransferLedger.shared.record(camera: camera, object: obj, size: size)
+        if record != nil {
+            record?.saved.insert(obj.stableKey)
+            runStore.save(record!)
+        }
         library.markTransferred(obj, size: size)
         entries[index].state = .done
         meter.fileSaved(bytes: Int64(stats.size))

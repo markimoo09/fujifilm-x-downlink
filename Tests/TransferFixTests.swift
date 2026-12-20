@@ -280,6 +280,24 @@ final class TransferFixTests: XCTestCase {
         XCTAssertFalse(queue.isRunning)
     }
 
+    // MARK: Which way the camera lists (L8)
+
+    /// The camera won't describe the first two entries (vcam doesn't): the order still comes
+    /// from the nearest photos it will describe, and stays unknown if none will.
+    func testTheListOrderComesFromTheNearestPhotosTheCameraDescribes() async throws {
+        let t0 = Date().addingTimeInterval(-86_400)
+        let newestFirst = (0..<30).reversed().map { photo(4000 + $0, handle: UInt32(30 - $0 + 2), taken: t0.addingTimeInterval(Double($0) * 60)) }
+        var card = Dictionary(uniqueKeysWithValues: newestFirst.map { ($0.handle, $0) })
+        let handles = [UInt32(1), 2] + newestFirst.map(\.handle) // 1 and 2 refused
+        let order = try await CameraLibrary.listsNewestFirst(handles: handles) { card[$0] }
+        XCTAssertEqual(order, true)
+        let reversed = try await CameraLibrary.listsNewestFirst(handles: Array(handles.reversed())) { card[$0] }
+        XCTAssertEqual(reversed, false)
+        card.removeAll()
+        let unknown = try await CameraLibrary.listsNewestFirst(handles: handles) { card[$0] }
+        XCTAssertNil(unknown, "no photo described at either end: the order isn't known, so the scan mustn't stop early")
+    }
+
     // MARK: Choose dates (L4)
 
     /// A range saved the wrong way round reads, and filters, the right way round.

@@ -202,6 +202,8 @@ final class CameraLibrary {
     func reset() {
         scanTask?.cancel()
         scanTask = nil
+        refusalRetry?.cancel()
+        refusalRetries = 0
         thumbWorker?.cancel()
         wanted.removeAll()
         items.removeAll()
@@ -230,6 +232,8 @@ final class CameraLibrary {
     func rescan() {
         guard connection.session != nil else { return }
         Log.shared.info("Checking the card again")
+        refusalRetry?.cancel()
+        refusalRetries = 0
         thumbFailures.removeAll()
         trustedListing = nil
         scheduleScan(forceRecount: true)
@@ -252,9 +256,39 @@ final class CameraLibrary {
         }
     }
 
+    /// The camera refused to describe photos it had just listed, several in a row. It hasn't
+    /// lost them: it's in another mode (live view that failed to start left it in remote mode,
+    /// in the owner's 13 December log). Those used to count as "not a file" and hundreds of
+    /// photos dropped out of the grid. Now the scan stops there, the list stays as it was, and
+    /// the scan tries again a little later (2, 4, 8 s), then says so; pull to refresh tries
+    /// again. Not a reconnect: the link is fine, and a camera left with a session it never
+    /// closed can refuse new ones until it's switched off and on.
+    private func retryAfterRefusals() {
+        refusalRetries += 1
+        guard refusalRetries <= 3 else {
+            Log.shared.error("The camera still refuses to describe its photos; keeping the list")
+            refusalRetries = 0
+            lastError = "The camera stopped answering for its photos. Pull down to try again."
+            return
+        }
+        let wait = UInt64(1) << UInt64(refusalRetries)
+        Log.shared.error("The camera refused to describe photos it had just listed; keeping the list and checking again in \(wait) s")
+        refusalRetry?.cancel()
+        refusalRetry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+            guard let self, !Task.isCancelled, self.connection.session != nil else { return }
+            self.scheduleScan()
+        }
+    }
+
+    @ObservationIgnored private var refusalRetries = 0
+    @ObservationIgnored private var refusalRetry: Task<Void, Never>?
+
     private func scan(forceRecount: Bool, ignoreDateStop: Bool) async {
         guard connection.session != nil else { return }
         isScanning = true
+        refusedInARow = 0
+        refusedHandles.removeAll()
         lastError = nil
         stats = ScanStats()
         defer { isScanning = false; checkingRatings = 0; RatingCache.shared.flush() }
@@ -266,10 +300,13 @@ final class CameraLibrary {
                 totalOnCard = count
             }
             try await listObjects(count: count, ignoreDateStop: ignoreDateStop)
+            refusalRetries = 0
             isScanning = false
             RatingCache.shared.flush()
             await prefetchThumbnails()
         } catch is CancellationError {
+        } catch is CameraRefusingError {
+            retryAfterRefusals()
         } catch {
             lastError = "\(error)"
             Log.shared.error("Scan failed: \(error)")
@@ -307,8 +344,9 @@ final class CameraLibrary {
             return obj
         }
 
-        let newestFirst = try await cameraListsNewestFirst(handles: handles, object: object)
-        let order: [Int] = newestFirst ? Array(0..<count) : Array((0..<count).reversed())
+        // Unknown order: newest first as listed, and no early stop (see below).
+        let newestFirst = try await Self.listsNewestFirst(handles: handles.compactMap { $0 }, object: object)
+        let order: [Int] = newestFirst != false ? Array(0..<count) : Array((0..<count).reversed())
 
         var policy = HeaderPolicy(filter: filter, lastTransfer: lastTransfer, camera: camera)
         var inlineThumbnails = Self.inlineThumbnails
@@ -364,7 +402,9 @@ final class CameraLibrary {
             if batch.isDue() { publishBatch() }
             if cacheDirty, result.count % 96 == 0 { ObjectCache.save(cache, camera: camera); cacheDirty = false }
 
-            if let lowerBound, let date = item.object.captureDate {
+            // Only once the order is known: walking an oldest-first card from the wrong end, the
+            // first 20 photos are all old, and the scan stopped before reaching the new ones.
+            if newestFirst != nil, let lowerBound, let date = item.object.captureDate {
                 olderInARow = date < lowerBound ? olderInARow + 1 : 0
                 if olderInARow >= 20 {
                     stoppedEarly = done + 1 < count
@@ -401,7 +441,15 @@ final class CameraLibrary {
         let checkStart = Date()
         // A transfer already found a photo under another handle: no spot check can vouch for it.
         var matches = false
-        if !knownChanged { matches = try await Self.rememberedStillMatches(remembered, handles: present) { try await self.info($0) } }
+        if !knownChanged {
+            matches = try await Self.rememberedStillMatches(remembered, handles: present) { handle in
+                let object = try await self.info(handle)
+                // A photo listed a moment ago that the camera won't describe: it's refusing
+                // (see `retryAfterRefusals`), not showing that the card changed.
+                if object == nil, self.refusedInARow > 0 { throw CameraRefusingError() }
+                return object
+            }
+        }
         try Task.checkCancellation()
         knownChanged = false
         if !matches {
@@ -498,27 +546,51 @@ final class CameraLibrary {
     /// camera trip. nil for entries the camera won't describe (folders and the like).
     /// Connection problems still throw so the caller reconnects.
     private func describe(_ handle: UInt32, read: @escaping @Sendable (CameraObject) -> UInt32? = { _ in nil }) async throws -> CameraSession.Described? {
+        // Refused once this scan: not asked again (finding the list order asks for the ends
+        // before the walk reaches them, and vcam refuses its first two entries every time).
+        guard !refusedHandles.contains(handle) else { return nil }
         do {
             let found = try await camera { try await $0.objectInfo(handle: handle, thenRead: read) }
+            refusedInARow = 0
             stats.add(found)
             let obj = found.object
             return obj.filename.isEmpty || obj.format == 0x3001 /* folder */ ? nil : found
         } catch let e as CameraError where !e.isConnectionLost && !e.isCancelled {
+            // The odd entry the camera won't describe is skipped; several in a row means the
+            // camera is refusing (see `retryAfterRefusals`).
+            if e.code == Int32(DS_ERR_CHECK_CODE), refusedHandles.insert(handle).inserted {
+                refusedInARow += 1
+                if refusedInARow >= 3 { throw CameraRefusingError() }
+            }
             Log.shared.verbose("Skipping handle \(handle): \(e)")
             return nil
         }
     }
 
+    /// Check-code refusals from GetObjectInfo since the last photo the camera described, each
+    /// handle counted once.
+    @ObservationIgnored private var refusedInARow = 0
+    /// The handles refused this scan.
+    @ObservationIgnored private var refusedHandles: Set<UInt32> = []
+
     private func info(_ handle: UInt32) async throws -> CameraObject? {
         try await describe(handle)?.object
     }
 
-    private func cameraListsNewestFirst(handles: [UInt32?],
-                                        object: (UInt32) async throws -> CameraObject?) async throws -> Bool {
-        let present = handles.compactMap { $0 }
-        guard present.count > 1 else { return true }
-        guard let first = try await object(present.first!), let last = try await object(present.last!) else { return false }
-        return Self.listsNewestFirst(first: first, last: last)
+    /// Which way the camera lists, from the nearest photo it will describe at each end of
+    /// `handles` (up to five in: it may refuse the odd entry there, as vcam does its first
+    /// two). nil if that can't be told. It used to describe only the very ends, and when one
+    /// failed assume oldest first; with a date filter on, the scan then stopped early from
+    /// the wrong end ("Listed 49 of 122 files", none to show under Today).
+    static func listsNewestFirst(handles: [UInt32], object: (UInt32) async throws -> CameraObject?) async throws -> Bool? {
+        guard handles.count > 1 else { return true }
+        func nearest(_ end: [UInt32]) async throws -> CameraObject? {
+            for handle in end.prefix(5) { if let found = try await object(handle) { return found } }
+            return nil
+        }
+        guard let first = try await nearest(handles), let last = try await nearest(Array(handles.reversed())),
+              first.handle != last.handle else { return nil }
+        return listsNewestFirst(first: first, last: last)
     }
 
     /// Cameras differ: the X App-style gallery list is newest first, the older one oldest first.
@@ -719,6 +791,10 @@ final class CameraLibrary {
             } catch is CancellationError {
                 wanted.append(item)
                 return
+            } catch is CameraRefusingError {
+                wanted.append(item)
+                retryAfterRefusals() // the scan that follows starts this worker again
+                return
             } catch {
                 Log.shared.verbose("Thumbnail \(item.object.filename) failed: \(error)")
             }
@@ -739,6 +815,9 @@ final class CameraLibrary {
             do {
                 try await loadVisuals(item.object)
                 fetched += 1
+            } catch is CameraRefusingError {
+                retryAfterRefusals()
+                break
             } catch {
                 break // lost link, a newer scan, or the card changed: the next scan carries on
             }
@@ -1064,6 +1143,10 @@ struct CardChangedError: LocalizedError {
 /// cell. A new photo takes the X-M5 about 0.46 s, so 1 s comes to about a row of three.
 struct PublishBatcher {
     let size: Int
+/// The camera refused to describe several photos it had just listed (see
+/// `CameraLibrary.retryAfterRefusals`).
+struct CameraRefusingError: Error {}
+
     let maxWait: TimeInterval
     private(set) var waiting = 0
     private var last: Date
