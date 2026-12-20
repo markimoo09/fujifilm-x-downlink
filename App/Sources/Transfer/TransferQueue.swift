@@ -43,13 +43,68 @@ final class TransferQueue {
     private(set) var runID = 0
     var lastSummary: String? { summary?.text }
 
+    /// A run the app didn't see to the end last time (it was ended mid-run), for the "didn't
+    /// finish" card. nil once you carry on, close the card, or start another run.
+    private(set) var unfinished: UnfinishedRun?
+    /// Why the run is paused (see `pause(reason:now:)`), or nil.
+    private(set) var pausedReason: String?
+    /// Paused, with the rest waiting for `resume()`.
+    var isPaused: Bool { pausedReason != nil && !isRunning }
+
     private let connection: ConnectionManager
     private let library: CameraLibrary
+    private let runStore: UnfinishedRunStore
     private var task: Task<Void, Never>?
+    /// This run as it's kept on disk, updated as photos are saved.
+    @ObservationIgnored private var record: UnfinishedRun?
 
-    init(connection: ConnectionManager, library: CameraLibrary) {
+    init(connection: ConnectionManager, library: CameraLibrary, runStore: UnfinishedRunStore = .shared) {
         self.connection = connection
         self.library = library
+        self.runStore = runStore
+        if let run = runStore.load() {
+            unfinished = run
+            record = run
+            Log.shared.info("The last transfer didn't finish: \(run.saved.count) of \(run.keys.count) saved\(run.paused.map { " (paused: \($0))" } ?? "")")
+            // A photo that failed before newer ones were saved stays in "Since last transfer"
+            // (the run never got to its end, which sees to that).
+            if let oldest = run.unsent.first?.split(separator: "|").last {
+                TransferLedger.shared.keepListed(camera: run.camera, dateString: String(oldest))
+            }
+        }
+    }
+
+    /// "Last transfer didn't finish: 7 of 120 saved."
+    nonisolated static func unfinishedText(_ run: UnfinishedRun) -> String {
+        "Last transfer didn't finish: \(run.saved.count) of \(run.keys.count) saved."
+    }
+
+    /// Picks the photos the unfinished run hadn't saved, so Transfer sends them. One that
+    /// isn't listed yet is picked once it is. The record stays on disk until a run starts.
+    func carryOn() {
+        guard let run = unfinished else { return }
+        Log.shared.info("Carrying on the last transfer: \(run.unsent.count) photos picked")
+        library.select(keys: run.unsent)
+        unfinished = nil
+    }
+
+    /// The "didn't finish" card was closed: forget that run.
+    func closeUnfinished() {
+        guard unfinished != nil else { return }
+        unfinished = nil
+        forgetRecord()
+    }
+
+    /// A run's card was closed. A stopped run was kept on disk in case the app was ended
+    /// before you saw how far it got; now you have.
+    func summaryClosed() {
+        guard !isRunning, !isPaused else { return }
+        forgetRecord()
+    }
+
+    private func forgetRecord() {
+        record = nil
+        runStore.remove()
     }
 
     /// What each photo's cell shows for the transfer, by `stableKey` (see `cellStates(_:running:)`).
@@ -75,7 +130,12 @@ final class TransferQueue {
     /// sent shows as on this iPhone instead. A run that's still stopping is cleared once it has
     /// stopped.
     func forgetResults() {
-        if isRunning { forgetWhenStopped = true } else { entries.removeAll() }
+        if isRunning {
+            forgetWhenStopped = true
+        } else {
+            entries.removeAll()
+            pausedReason = nil // a paused run ends here (it stays on disk as unfinished)
+        }
     }
 
     @ObservationIgnored private var forgetWhenStopped = false
@@ -109,6 +169,15 @@ final class TransferQueue {
             .map { Entry(item: $0) }
         summary = nil
         runID += 1
+        pausedReason = nil
+        unfinished = nil
+        record = UnfinishedRun(camera: connection.cameraName, keys: entries.map(\.id), started: Date())
+        runStore.save(record!)
+        begin()
+    }
+
+    /// Starts (or carries on) the run over `entries`.
+    private func begin() {
         isRunning = true
         // The camera's stop flag is global. One left set by anything earlier would stop every
         // download of this run before its first byte.
@@ -117,10 +186,37 @@ final class TransferQueue {
         task = Task { await run() }
     }
 
+    /// Pauses the run, keeping the rest as this same run (on disk too). It stops once the photo
+    /// under way is saved, or with `now` at once, giving that photo back to be sent again.
+    /// `resume()` carries on with the photos it hadn't sent; if the app is ended meanwhile, the
+    /// next launch offers to carry on instead (see `unfinished`). Meant for the app going to the
+    /// background: pause before the session is closed for suspension, resume once it's back.
+    func pause(reason: String, now: Bool = false) {
+        guard isRunning, pausedReason == nil else { return }
+        Log.shared.info("Pausing the transfer: \(reason)")
+        pausedReason = reason
+        if now { CameraSession.requestCancel() }
+    }
+
+    /// Carries on a paused run with the photos it hadn't sent, as the same run and card.
+    func resume() {
+        guard isPaused else { return }
+        Log.shared.info("Resuming the transfer")
+        pausedReason = nil
+        record?.paused = nil
+        if let record { runStore.save(record) }
+        begin()
+    }
+
     /// Stop. Only while a run is going: a second tap on Stop used to land after the run had
     /// ended (the button fades out), leave the camera's stop flag set with no run to clear it,
     /// and make the next run skip every photo.
     func cancel() {
+        if isPaused {
+            pausedReason = nil
+            finish(camera: connection.cameraName, stopped: true)
+            return
+        }
         guard isRunning else { return }
         task?.cancel()
         CameraSession.requestCancel()
@@ -141,6 +237,8 @@ final class TransferQueue {
             summary = Summary(run: runID, outcome: .noPermission,
                               text: "Downlink needs permission to add photos. Turn it on in Settings → Downlink → Photos.")
             entries.removeAll()
+            pausedReason = nil
+            forgetRecord() // nothing was sent
             return
         }
 
@@ -151,8 +249,11 @@ final class TransferQueue {
         // on, so every photo after it was skipped too and the card read "0 saved to Photos."
         var interrupted = false
         for index in entries.indices {
-            if Task.isCancelled || interrupted { break }
-            if case .failed = entries[index].state { continue } // no longer on the camera (see `relocate`)
+            if Task.isCancelled || interrupted || pausedReason != nil { break }
+            switch entries[index].state {
+            case .done, .failed: continue // sent before a pause, or no longer on the camera (see `relocate`)
+            case .waiting, .downloading, .saving: break
+            }
             statusText = "Transferring \(index + 1) of \(entries.count)"
             var attempts = 0
             var relocated = false
@@ -192,14 +293,27 @@ final class TransferQueue {
             if interrupted { Log.shared.info("The camera session closed under the transfer; stopping") }
         }
         await drainSaves()
-        keepFailuresListed(camera: camera)
+        if let reason = pausedReason, !Task.isCancelled, entries.contains(where: { $0.state == .waiting }) {
+            // Paused at a photo boundary: the rest wait for `resume()`, here or after a relaunch.
+            record?.paused = reason
+            if let record { runStore.save(record) }
+            Log.shared.info("Transfer paused: \(doneCount) of \(entries.count) saved")
+            return
+        }
+        pausedReason = nil
+        finish(camera: camera, stopped: Task.isCancelled || interrupted)
+    }
 
-        let stopped = Task.isCancelled || interrupted
+    /// The run is over: the card, and what's kept on disk. A finished run is forgotten; a
+    /// stopped one stays until its card is closed (see `summaryClosed`).
+    private func finish(camera: String, stopped: Bool) {
+        keepFailuresListed(camera: camera)
         let gone = entries.filter { $0.state == .failed(Self.goneFromCamera) }.count
         let notSent = entries.filter { $0.state == .waiting }.count
         let text = Self.summaryText(done: doneCount, failed: failedCount - gone, gone: gone, notSent: notSent, stopped: stopped)
         let outcome: Summary.Outcome = stopped ? .stopped : failedCount - gone > 0 ? .finishedWithFailures : .finished
         summary = Summary(run: runID, outcome: outcome, text: text)
+        if !stopped { forgetRecord() }
         Log.shared.info(text)
     }
 
@@ -431,6 +545,10 @@ final class TransferQueue {
                 if attempts < 3 {
                     Log.shared.error("\(obj.filename): \(error) — retrying")
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
+        if record != nil {
+            record?.saved.insert(obj.stableKey)
+            runStore.save(record!)
+        }
                     continue
                 }
                 entries[index].state = .failed((error as? LocalizedError)?.errorDescription ?? "\(error)")

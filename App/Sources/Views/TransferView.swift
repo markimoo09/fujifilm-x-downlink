@@ -671,15 +671,24 @@ struct TransferDock: View {
     @Environment(ConnectionManager.self) private var connection
     @Environment(CameraLibrary.self) private var library
     @Environment(TransferQueue.self) private var queue
+    @Environment(\.openURL) private var openURL
     @Binding var dismissedRun: Int?
     @State private var confirmingResend = false
 
     var body: some View {
         let count = library.toTransfer.count
         let summary = queue.isRunning ? nil : queue.summary.flatMap { $0.run == dismissedRun ? nil : $0 }
+        // A run the app was ended in the middle of, last time, from this camera.
+        let unfinished = queue.isRunning || summary != nil ? nil : queue.unfinished.flatMap { $0.camera == connection.cameraName ? $0 : nil }
         VStack(spacing: 10) {
             if let summary {
-                CompletionCard(summary: summary) { withAnimation(.smooth) { dismissedRun = summary.run } }
+                summaryCard(summary)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let unfinished {
+                CompletionCard(text: TransferQueue.unfinishedText(unfinished),
+                               photos: Array(library.items.filter { unfinished.saved.contains($0.object.stableKey) }.prefix(3)),
+                               action: "Carry On", perform: { withAnimation(.smooth) { queue.carryOn() } },
+                               dismiss: { withAnimation(.smooth) { queue.closeUnfinished() } })
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if queue.isRunning {
@@ -699,6 +708,23 @@ struct TransferDock: View {
         .animation(.smooth(duration: 0.35), value: queue.isRunning)
         .animation(.smooth(duration: 0.35), value: count > 0)
         .animation(.smooth(duration: 0.35), value: summary)
+        .animation(.smooth(duration: 0.35), value: unfinished)
+    }
+
+    private func summaryCard(_ summary: TransferQueue.Summary) -> some View {
+        // No access to Photos: the way out is in Settings, not in Photos.
+        let settings = summary.outcome == .noPermission
+        return CompletionCard(text: summary.text,
+                              photos: Array(queue.entries.filter { $0.state == .done }.suffix(3).map(\.item)),
+                              action: settings ? "Open Settings" : "Open Photos",
+                              perform: {
+                                  let target = settings ? UIApplication.openSettingsURLString : "photos-redirect://"
+                                  if let url = URL(string: target) { openURL(url) }
+                              },
+                              dismiss: {
+                                  withAnimation(.smooth) { dismissedRun = summary.run }
+                                  queue.summaryClosed()
+                              })
     }
 
     private func transferButton(_ count: Int) -> some View {
@@ -819,19 +845,21 @@ private struct ProgressPill: View {
 }
 
 /// "5 saved to Photos." with the photos fanned out like a small stack of prints.
+/// The card above the dock: how a run went, or that the last one didn't finish. A few of the
+/// photos saved, the text, one action and a close button.
 private struct CompletionCard: View {
     @Environment(CameraLibrary.self) private var library
-    @Environment(TransferQueue.self) private var queue
-    @Environment(\.openURL) private var openURL
-    let summary: TransferQueue.Summary
+    let text: String
+    let photos: [CameraItem]
+    let action: String
+    let perform: () -> Void
     let dismiss: () -> Void
 
     var body: some View {
-        let done = Array(queue.entries.filter { $0.state == .done }.suffix(3).map(\.item))
         HStack(spacing: 14) {
-            if !done.isEmpty {
+            if !photos.isEmpty {
                 ZStack {
-                    ForEach(Array(done.enumerated()), id: \.element.id) { i, item in
+                    ForEach(Array(photos.enumerated()), id: \.element.id) { i, item in
                         Group {
                             if let image = library.thumbnail(for: item) {
                                 Image(uiImage: image).resizable().scaledToFill()
@@ -842,25 +870,21 @@ private struct CompletionCard: View {
                         .frame(width: 32, height: 32)
                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(.white.opacity(0.9), lineWidth: 1.25))
-                        .rotationEffect(.degrees(Double(i - (done.count - 1)) * 9 + 4), anchor: .bottom)
+                        .rotationEffect(.degrees(Double(i - (photos.count - 1)) * 9 + 4), anchor: .bottom)
                         .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
                     }
                 }
                 .frame(width: 42, height: 38)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(summary.text)
+                Text(text)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
-                // No access to Photos: the way out is in Settings, not in Photos.
-                Button(summary.outcome == .noPermission ? "Open Settings" : "Open Photos") {
-                    let target = summary.outcome == .noPermission ? UIApplication.openSettingsURLString : "photos-redirect://"
-                    if let url = URL(string: target) { openURL(url) }
-                }
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.secondary)
-                .buttonStyle(.plain)
+                Button(action, action: perform)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
+                    .buttonStyle(.plain)
             }
             Spacer(minLength: 0)
             Button(action: dismiss) {

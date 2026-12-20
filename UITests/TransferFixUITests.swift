@@ -54,9 +54,58 @@ final class TransferFixUITests: XCTestCase {
                        "the photo left out is still picked")
     }
 
+    /// The app is ended mid-transfer (swiped away, or iOS ending it in the background). The
+    /// next launch says how far the run got, and Carry On picks exactly the photos it hadn't
+    /// saved, ready to send.
+    func testAfterBeingEndedMidTransferTheNextLaunchOffersToCarryOn() throws {
+        var app = launchApp()
+        XCTAssertTrue(app.staticTexts["120 photos"].waitForExistence(timeout: 180), "card not listed")
+        app.buttons["Select all"].tap()
+        let all = app.buttons["Transfer 120 to Photos"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        let pill = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Transferring, '")).firstMatch
+        let deadline = Date().addingTimeInterval(120)
+        while Date() < deadline {
+            if pill.exists, let n = Int(pill.label.replacingOccurrences(of: "Transferring, ", with: "").components(separatedBy: " ").first ?? ""), n >= 6 { break }
+            usleep(250_000)
+        }
+        app.terminate()
+
+        // Like a camera whose session was never closed, vcam holds the door: launchApp starts it
+        // afresh.
+        app = launchApp(fresh: false)
+        XCTAssertTrue(app.staticTexts["120 photos"].waitForExistence(timeout: 180), "card not listed after the relaunch")
+        // No apostrophe in the query: XCUITest passes it on as a format string in single quotes.
+        let card = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Last transfer didn'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "nothing says the last transfer was cut off")
+        attachScreenshot(app, "fix-unfinished-card")
+        let saved = Int(card.label.replacingOccurrences(of: "Last transfer didn't finish: ", with: "").components(separatedBy: " ").first ?? "") ?? -1
+        XCTAssertTrue((1...119).contains(saved), "odd count in \(card.label)")
+
+        app.buttons["Carry On"].tap()
+        let rest = app.buttons["Transfer \(120 - saved) to Photos"]
+        XCTAssertTrue(rest.waitForExistence(timeout: 10), "Carry On didn't pick the \(120 - saved) photos left")
+        XCTAssertFalse(card.exists, "the card stayed after Carry On")
+        attachScreenshot(app, "fix-carried-on")
+        rest.tap()
+        let running = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Transferring, ' AND label ENDSWITH ' of \(120 - saved)'")).firstMatch
+        XCTAssertTrue(running.waitForExistence(timeout: 20), "the run didn't carry on with just the rest")
+        app.buttons["Stop transfer"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Stopped.'")).firstMatch.waitForExistence(timeout: 30))
+    }
+
     // MARK: Helpers
 
-    private func launchApp() -> XCUIApplication {
+    /// `fresh`: the app starts from a clean slate (no transfers remembered), as a new install.
+    private func launchApp(fresh: Bool = true) -> XCUIApplication {
+        // The app from before first (the last test's, or the one this test is relaunching), so it
+        // can't take the restarted camera and leave the new one at "Press OK". terminate() on a
+        // new XCUIApplication does nothing to an app an earlier test launched; activate() takes
+        // hold of the running app (or starts one) so terminate() can end it.
+        let previous = XCUIApplication()
+        previous.activate()
+        previous.terminate()
         handshake("restart-camera")
         let app = XCUIApplication()
         addUIInterruptionMonitor(withDescription: "Permissions") { alert in
@@ -67,7 +116,8 @@ final class TransferFixUITests: XCTestCase {
             return false
         }
         let address = ProcessInfo.processInfo.environment["DOWNLINK_CAMERA_ADDRESS"] ?? "127.0.0.1"
-        app.launchArguments += ["-downlink.cameraIP", address, "-downlink.method", "bluetooth", "-downlink.uitest", "1"]
+        app.launchArguments += ["-downlink.cameraIP", address, "-downlink.method", "bluetooth"]
+        if fresh { app.launchArguments += ["-downlink.uitest", "1"] }
         app.launch()
         return app
     }

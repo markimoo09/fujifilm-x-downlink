@@ -84,7 +84,12 @@ final class TransferLedger: @unchecked Sendable {
     /// the newest photo sent before `object`, so the one that failed is still listed to retry.
     /// (The newer ones that went across show too, marked as on this iPhone.)
     func keepListed(camera: String, object: CameraObject) {
-        guard let taken = Self.captureStamp(object.dateString) else { return }
+        keepListed(camera: camera, dateString: object.dateString)
+    }
+
+    /// The same, for a photo known by its camera date only (one in an unfinished run).
+    func keepListed(camera: String, dateString: String) {
+        guard let taken = Self.captureStamp(dateString) else { return }
         lock.lock()
         guard let newest = stored.newestSent?[camera], newest >= taken else { lock.unlock(); return }
         let sentBefore = Self.newestSent(in: stored.keys, camera: camera, before: taken)
@@ -121,18 +126,62 @@ final class TransferLedger: @unchecked Sendable {
         return (parts.dropLast(2).joined(separator: "|"), stamp)
     }
 
+    /// Forgets every transfer, an unfinished one included.
     func reset() {
         lock.lock()
         stored = Stored()
         let snapshot = stored
         lock.unlock()
         save(snapshot)
+        UnfinishedRunStore.shared.remove()
     }
 
     var count: Int { lock.lock(); defer { lock.unlock() }; return stored.keys.count }
 
     private func save(_ s: Stored) {
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: url, options: .atomic) }
+    }
+}
+
+/// A transfer under way, kept on disk so that if the app is ended mid-run (swiped away, or
+/// iOS ending it in the background) the next launch can say how far it got and carry on.
+/// Written when a run starts and as each photo is saved; removed when the run finishes, or
+/// once you've stopped it and closed its card.
+struct UnfinishedRun: Codable, Equatable {
+    let camera: String
+    /// Every photo in the run by name and date (`CameraObject.stableKey`), oldest first.
+    let keys: [String]
+    /// The ones saved to Photos so far.
+    var saved: Set<String> = []
+    let started: Date
+    /// Why it's paused, if it is (see `TransferQueue.pause(reason:now:)`).
+    var paused: String?
+
+    /// The ones not saved yet (failed ones included), oldest first.
+    var unsent: [String] { keys.filter { !saved.contains($0) } }
+}
+
+/// Where the unfinished run lives: Application Support, one small file, written straight
+/// away (a run writes it once per photo, and it has to be there if the app is ended next).
+struct UnfinishedRunStore {
+    let url: URL
+
+    static let shared: UnfinishedRunStore = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return UnfinishedRunStore(url: dir.appendingPathComponent("unfinished-transfer.json"))
+    }()
+
+    func load() -> UnfinishedRun? {
+        try? JSONDecoder().decode(UnfinishedRun.self, from: Data(contentsOf: url))
+    }
+
+    func save(_ run: UnfinishedRun) {
+        if let data = try? JSONEncoder().encode(run) { try? data.write(to: url, options: .atomic) }
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: url)
     }
 }
 

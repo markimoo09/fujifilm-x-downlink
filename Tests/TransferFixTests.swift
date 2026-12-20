@@ -193,6 +193,93 @@ final class TransferFixTests: XCTestCase {
         XCTAssertNotNil(library.lastTransferDate)
     }
 
+    // MARK: A run the app was ended in the middle of (AL1, AL2)
+
+    private func runStore() -> UnfinishedRunStore {
+        UnfinishedRunStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("unfinished-\(UUID().uuidString).json"))
+    }
+
+    private func unfinishedRun(of photos: [CameraObject], saved: [Int]) -> UnfinishedRun {
+        var run = UnfinishedRun(camera: camera, keys: photos.map(\.stableKey), started: Date())
+        run.saved = Set(saved.map { photos[$0].stableKey })
+        return run
+    }
+
+    /// What's kept on disk comes back as it was: how far the run got, and what's left.
+    func testAnUnfinishedRunIsKeptOnDiskAndSaysHowFarItGot() {
+        let store = runStore()
+        let t0 = Date().addingTimeInterval(-3600)
+        let photos = (1...5).map { photo($0, taken: t0.addingTimeInterval(Double($0) * 60)) }
+        let run = unfinishedRun(of: photos, saved: [0, 1])
+        store.save(run)
+        XCTAssertEqual(store.load(), run)
+        XCTAssertEqual(store.load()?.unsent, photos.dropFirst(2).map(\.stableKey))
+        XCTAssertEqual(TransferQueue.unfinishedText(run), "Last transfer didn't finish: 2 of 5 saved.")
+        store.remove()
+        XCTAssertNil(store.load())
+    }
+
+    /// The next launch offers the run; Carry on picks the photos it hadn't saved, listed or not
+    /// yet, and the record stays until a run starts, in case the app is ended again first.
+    func testCarryOnPicksThePhotosTheLastRunHadntSaved() {
+        let store = runStore()
+        defer { store.remove() }
+        let t0 = Date().addingTimeInterval(-3600)
+        let photos = (1...5).map { photo($0, taken: t0.addingTimeInterval(Double($0) * 60)) }
+        let run = unfinishedRun(of: photos, saved: [0, 1])
+        store.save(run)
+        let connection = ConnectionManager()
+        let library = CameraLibrary(connection: connection)
+        let queue = TransferQueue(connection: connection, library: library, runStore: store)
+        XCTAssertEqual(queue.unfinished, run)
+        queue.carryOn()
+        XCTAssertNil(queue.unfinished)
+        XCTAssertEqual(library.selected, Set(photos.dropFirst(2).map(\.stableKey)))
+        XCTAssertNotNil(store.load())
+    }
+
+    /// Closing the card forgets the run, on disk too.
+    func testClosingTheUnfinishedCardForgetsTheRun() {
+        let store = runStore()
+        let photos = (1...3).map { photo($0, taken: Date().addingTimeInterval(Double(-$0) * 60)) }
+        store.save(unfinishedRun(of: photos, saved: [0]))
+        let connection = ConnectionManager()
+        let queue = TransferQueue(connection: connection, library: CameraLibrary(connection: connection), runStore: store)
+        queue.closeUnfinished()
+        XCTAssertNil(queue.unfinished)
+        XCTAssertNil(store.load())
+        XCTAssertNil(TransferQueue(connection: connection, library: CameraLibrary(connection: connection), runStore: store).unfinished)
+    }
+
+    /// The app was ended after photo 3 failed and 4 and 5 were saved: the run never got to its
+    /// end, which keeps a failed photo listed. The next launch does it, so photo 3 still shows
+    /// under "Since last transfer".
+    func testAFailureInARunTheAppNeverSawToTheEndStaysListed() {
+        let store = runStore()
+        defer { store.remove() }
+        let t0 = Date().addingTimeInterval(-3600)
+        let photos = (1...6).map { photo($0, taken: t0.addingTimeInterval(Double($0) * 60)) }
+        for i in [0, 1, 3, 4] { TransferLedger.shared.record(camera: camera, object: photos[i]) }
+        store.save(unfinishedRun(of: photos, saved: [0, 1, 3, 4]))
+        XCTAssertEqual(TransferLedger.shared.lastTransfer(camera: camera), photos[4].captureDate)
+        let connection = ConnectionManager()
+        _ = TransferQueue(connection: connection, library: CameraLibrary(connection: connection), runStore: store)
+        XCTAssertEqual(TransferLedger.shared.lastTransfer(camera: camera), photos[1].captureDate)
+        let bound = TransferLedger.shared.lastTransfer(camera: camera)
+        XCTAssertTrue(sinceLastTransfer.matchesDate(photos[2].captureDate, lastTransfer: bound, sent: false))
+    }
+
+    /// Pause and resume need a run: idle, they leave the queue as it was.
+    func testPauseAndResumeDoNothingWithoutARun() {
+        let connection = ConnectionManager()
+        let queue = TransferQueue(connection: connection, library: CameraLibrary(connection: connection), runStore: runStore())
+        queue.pause(reason: "In the background", now: true)
+        XCTAssertNil(queue.pausedReason)
+        XCTAssertFalse(queue.isPaused)
+        queue.resume()
+        XCTAssertFalse(queue.isRunning)
+    }
+
     // MARK: Choose dates (L4)
 
     /// A range saved the wrong way round reads, and filters, the right way round.

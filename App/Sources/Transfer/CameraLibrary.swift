@@ -177,6 +177,10 @@ final class CameraLibrary {
 
     func clearSelection() { selected.removeAll() }
 
+    /// Picks photos by name and date, listed or not: one not listed yet is picked once it is
+    /// (carrying on a transfer that didn't finish).
+    func select(keys: [String]) { selected.formUnion(keys) }
+
     /// After a transfer, drop what was sent from the selection.
     func deselect(_ items: [CameraItem]) {
         for item in items { selected.remove(item.object.stableKey) }
