@@ -22,7 +22,8 @@ final class TransferFlowUITests: XCTestCase {
             return false
         }
         // Point the app at the simulator on this Mac and start from a clean slate.
-        app.launchArguments += ["-downlink.cameraIP", "127.0.0.1", "-downlink.method", "bluetooth", "-downlink.uitest", "1"]
+        let address = ProcessInfo.processInfo.environment["DOWNLINK_CAMERA_ADDRESS"] ?? "127.0.0.1"
+        app.launchArguments += ["-downlink.cameraIP", address, "-downlink.method", "bluetooth", "-downlink.uitest", "1"]
         app.launch()
         return app
     }
@@ -42,7 +43,7 @@ final class TransferFlowUITests: XCTestCase {
         let app = launchApp()
 
         // Connects on its own when it becomes active.
-        XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 30), "never connected")
+        XCTAssertTrue(cameraTitle(app).waitForExistence(timeout: 30), "never connected")
 
         // 4★ and up, JPEG only (the default type), any date.
         pickRatings(app, [4, 5])
@@ -115,7 +116,7 @@ final class TransferFlowUITests: XCTestCase {
     /// couldn't be picked and the transfer couldn't be carried on.
     func testStoppedTransferLeavesEveryPhotoSelectableAfterReconnecting() throws {
         let app = launchApp()
-        XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 30), "never connected")
+        XCTAssertTrue(cameraTitle(app).waitForExistence(timeout: 30), "never connected")
 
         // The UI-test launch starts from the default filter: JPEG, any rating, any date.
         let photos = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' photos'")).firstMatch
@@ -145,7 +146,7 @@ final class TransferFlowUITests: XCTestCase {
         // vcam holds the door after a goodbye until OK is pressed; a restart stands in for that.
         handshake("restart-camera")
         connect.tap()
-        XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 60), "never reconnected")
+        XCTAssertTrue(cameraTitle(app).waitForExistence(timeout: 60), "never reconnected")
         XCTAssertTrue(photos.waitForExistence(timeout: 60), "photos didn't come back")
         attachScreenshot(app, "reconnected")
 
@@ -161,6 +162,11 @@ final class TransferFlowUITests: XCTestCase {
         circle.tap()
         XCTAssertTrue(app.buttons["Transfer 1 to Photos"].waitForExistence(timeout: 10), "no Transfer button after picking a photo")
         attachScreenshot(app, "picked-again")
+    }
+
+    /// The connected camera's name in the top bar: vcam-fuji poses as an X-T5, vcam-fuji-xm5 as an X-M5.
+    private func cameraTitle(_ app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == 'X-T5' OR label == 'X-M5'")).firstMatch
     }
 
     /// The compact "Transfer N" capsule, which only shows once something is picked.

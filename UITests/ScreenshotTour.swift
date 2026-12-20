@@ -67,8 +67,9 @@ final class ScreenshotTour: XCTestCase {
         app.terminate()
 
         // 2. Connected to the simulator, filtered to 3★ and 5★ (several ratings at once).
-        app = launch(["-downlink.cameraIP", "127.0.0.1", "-downlink.method", "bluetooth"])
-        XCTAssertTrue(app.staticTexts["X-T5"].waitForExistence(timeout: 30))
+        let address = ProcessInfo.processInfo.environment["DOWNLINK_CAMERA_ADDRESS"] ?? "127.0.0.1"
+        app = launch(["-downlink.cameraIP", address, "-downlink.method", "bluetooth"])
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == 'X-T5' OR label == 'X-M5'")).firstMatch.waitForExistence(timeout: 30))
         pickRatings(app, [5, 3]) { sleep(1); self.shot(app, "7-filter-menu") }
         XCTAssertTrue(photoCount(app).waitForExistence(timeout: 60))
         sleep(6)

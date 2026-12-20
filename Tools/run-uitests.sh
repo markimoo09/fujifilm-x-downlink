@@ -1,32 +1,62 @@
 #!/bin/sh
-# End-to-end UI test against the vcam camera simulator, including a camera restart
+# End-to-end UI tests against the vcam camera simulator, including a camera restart
 # mid-session to check that the app reconnects on its own.
-# Usage: Tools/run-uitests.sh <photo-folder> <simulator-udid>
-# Set DERIVED_DATA=<dir> to build somewhere other than the default DerivedData.
+# Usage: Tools/run-uitests.sh <photo-folder> <simulator-udid> [only-testing...]
+#   e.g. Tools/run-uitests.sh /tmp/card <udid> DownlinkUITests/TransferFlowUITests/testStopAndResume
+# Environment:
+#   DERIVED_DATA=<dir>   build somewhere other than the default DerivedData
+#   VCAM_NAME, VCAM_PORT, VCAM_RATE, VCAM_IMAGE   passed to Tools/vcam.sh (run several side by side)
+#   HOST_HOOKS=<dir>     extra handshakes: a test signalling "host-foo" runs <dir>/host-foo
+#                        (with the container name as $1), e.g. to change the card
+#   KEEP_VCAM=1          leave the camera running afterwards
+# Handshakes a test can ask for: restart-camera, stop-camera, start-camera, slow-link, fast-link.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CARD="$1"; UDID="$2"
-SIG="${TMPDIR:-/tmp}/downlink-uitest-signals"
+CARD="$1"; UDID="$2"; shift 2
+NAME="${VCAM_NAME:-downlink-vcam}"
+PORT="${VCAM_PORT:-55740}"
+if [ "$PORT" = 55740 ]; then ADDRESS=127.0.0.1; else ADDRESS="127.0.0.1:$PORT"; fi
+SIG="${TMPDIR:-/tmp}/downlink-uitest-signals-$NAME"
 rm -rf "$SIG"; mkdir -p "$SIG"
-"$ROOT/Tools/vcam.sh" "$CARD" xapp
+VCAM_NAME="$NAME" VCAM_PORT="$PORT" "$ROOT/Tools/vcam.sh" "$CARD" xapp
 sleep 2
 
-# Host side of the test's handshakes.
+# Host side of the tests' handshakes.
 ( while true; do
-    if [ -f "$SIG/restart-camera" ] && [ ! -f "$SIG/restart-camera.done" ]; then
-      echo "[host] restarting camera simulator"; docker restart downlink-vcam >/dev/null; sleep 2
-      touch "$SIG/restart-camera.done"
-    fi
+    for f in "$SIG"/*; do
+      [ -e "$f" ] || continue
+      step=$(basename "$f")
+      case "$step" in *.done|*.png|*.jpg|*.txt|*.log|*.json) continue ;; esac
+      [ -e "$SIG/$step.done" ] && continue
+      case "$step" in
+        restart-camera) echo "[host] restarting camera"; docker restart -t 1 "$NAME" >/dev/null; sleep 2 ;;
+        stop-camera) echo "[host] camera off"; docker stop -t 1 "$NAME" >/dev/null ;;
+        start-camera) echo "[host] camera on"; docker start "$NAME" >/dev/null; sleep 1 ;;
+        fast-link) echo "[host] link cap lifted"; docker exec "$NAME" tc qdisc del dev eth0 root 2>/dev/null || true ;;
+        slow-link) echo "[host] link capped"; docker exec "$NAME" tc qdisc replace dev eth0 root tbf rate "${VCAM_RATE:-48mbit}" burst 512kb latency 500ms 2>/dev/null || true ;;
+        host-*) if [ -n "$HOST_HOOKS" ] && [ -x "$HOST_HOOKS/$step" ]; then echo "[host] $step"; "$HOST_HOOKS/$step" "$NAME" || true; else echo "[host] no hook for $step"; fi ;;
+        *) echo "[host] unknown handshake $step" ;;
+      esac
+      touch "$SIG/$step.done"
+    done
     sleep 0.3
   done ) &
 WATCHER=$!
-trap 'kill $WATCHER 2>/dev/null' EXIT
+cleanup() {
+  kill $WATCHER 2>/dev/null || true
+  wait $WATCHER 2>/dev/null || true
+  [ -n "$KEEP_VCAM" ] || docker rm -f "$NAME" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 
 BUNDLE=$(grep '^PRODUCT_BUNDLE_IDENTIFIER' "$ROOT/Config/Signing.xcconfig" | sed 's/.*= *//')
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl privacy "$UDID" grant photos-add "$BUNDLE" 2>/dev/null || true
 
-TEST_RUNNER_DOWNLINK_VCAM=1 TEST_RUNNER_DOWNLINK_SIGNAL_DIR="$SIG" \
+ONLY="-only-testing:DownlinkUITests"
+if [ $# -gt 0 ]; then ONLY=""; for t in "$@"; do ONLY="$ONLY -only-testing:$t"; done; fi
+
+TEST_RUNNER_DOWNLINK_VCAM=1 TEST_RUNNER_DOWNLINK_SIGNAL_DIR="$SIG" TEST_RUNNER_DOWNLINK_CAMERA_ADDRESS="$ADDRESS" \
 xcodebuild -project "$ROOT/Downlink.xcodeproj" -scheme Downlink -destination "id=$UDID" ${DERIVED_DATA:+-derivedDataPath "$DERIVED_DATA"} \
-  -only-testing:DownlinkUITests test CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "Test Case|error|XCTAssert|\[host\]|TEST (SUCCEEDED|FAILED)"
-echo "Screenshots: $SIG"
+  $ONLY test CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "Test Case|error|XCTAssert|\[host\]|TEST (SUCCEEDED|FAILED)"
+echo "Signals and screenshots: $SIG"

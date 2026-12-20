@@ -84,4 +84,13 @@ final class WiFiWaitTests: XCTestCase {
     func testWiFiThatNeverStartedGetsAFreshLink() {
         XCTAssertTrue(WakeAgain.wifiNotStarted.needsFreshLink)
     }
+
+    func testCameraAddressTakesAPortForSimulators() {
+        XCTAssertTrue(ConnectionManager.endpoint("192.168.0.1") == ("192.168.0.1", 55740))
+        XCTAssertTrue(ConnectionManager.endpoint("127.0.0.1:56740") == ("127.0.0.1", 56740))
+        // Not a port: left as typed, on the camera's port.
+        XCTAssertTrue(ConnectionManager.endpoint("127.0.0.1:") == ("127.0.0.1:", 55740))
+        XCTAssertTrue(ConnectionManager.endpoint(":56740") == (":56740", 55740))
+        XCTAssertTrue(ConnectionManager.endpoint("127.0.0.1:99999") == ("127.0.0.1:99999", 55740))
+    }
 }

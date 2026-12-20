@@ -361,7 +361,18 @@ final class ConnectionManager {
     private func openSession() async throws -> CameraSession {
         Log.shared.info("Connecting to the camera…")
         let mode: CameraSession.Mode = method == .bluetooth ? .xapp : .legacyWiFi
-        return try await CameraSession.open(ip: cameraIP, mode: mode, clientName: Self.clientName)
+        let (host, port) = Self.endpoint(cameraIP)
+        return try await CameraSession.open(ip: host, port: port, mode: mode, clientName: Self.clientName)
+    }
+
+    /// The camera address as host and port. Real cameras listen on 55740; a camera simulator
+    /// can be put elsewhere ("127.0.0.1:56740"), so several can run side by side for tests.
+    nonisolated static func endpoint(_ address: String) -> (host: String, port: Int32) {
+        let parts = address.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count == 2, let port = Int32(parts[1]), (1...65535).contains(port), !parts[0].isEmpty {
+            return (String(parts[0]), port)
+        }
+        return (address, 55740)
     }
 
     /// Keeps trying until the camera itself answers, showing `waiting` meanwhile (the
