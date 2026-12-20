@@ -156,7 +156,11 @@ private struct InfoBar: View {
             parts.append(date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
         }
         parts.append(ByteCountFormatter.string(fromByteCount: Int64(item.object.size), countStyle: .file))
-        if item.alreadyTransferred { parts.append("on iPhone") }
+        switch item.onIPhone {
+        case .original: parts.append("on iPhone")
+        case .smaller: parts.append("smaller copy on iPhone")
+        case nil: break
+        }
         return parts.joined(separator: ", ")
     }
 }

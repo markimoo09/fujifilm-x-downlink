@@ -9,7 +9,11 @@ struct CameraItem: Identifiable, Hashable {
     var rating: Int?
     /// True once we've tried to read the rating (even if the file had none).
     var ratingChecked = false
+    /// Counts as on this iPhone for the next transfer: a copy is here at the size you'd send
+    /// it at now (see `TransferSize.isOnIPhone`).
     var alreadyTransferred = false
+    /// Which copy is on this iPhone, if any: a photo sent smaller can still be sent as the original.
+    var onIPhone: TransferSize?
 
     var id: UInt32 { object.handle }
 }
@@ -489,7 +493,8 @@ final class CameraLibrary {
             item.rating = rating
             item.ratingChecked = true
         }
-        item.alreadyTransferred = TransferLedger.shared.contains(camera: cameraKey, object: obj)
+        item.onIPhone = TransferLedger.shared.copy(camera: cameraKey, object: obj)
+        item.alreadyTransferred = countsAsOnIPhone(item)
         return item
     }
 
@@ -509,7 +514,8 @@ final class CameraLibrary {
                 merged.rating = c.rating
                 merged.ratingChecked = true
             }
-            merged.alreadyTransferred = n.alreadyTransferred || c.alreadyTransferred
+            merged.onIPhone = TransferSize.best(n.onIPhone, c.onIPhone)
+            merged.alreadyTransferred = countsAsOnIPhone(merged)
             return merged
         }
         let rest = items.filter { !seen.contains($0.id) && known[$0.id] != nil }
@@ -888,17 +894,26 @@ final class CameraLibrary {
 
     // MARK: Transfer bookkeeping
 
-    func markTransferred(_ handle: UInt32) {
+    func markTransferred(_ handle: UInt32, size: TransferSize = .original) {
         if let i = items.firstIndex(where: { $0.id == handle }) {
-            items[i].alreadyTransferred = true
+            items[i].onIPhone = TransferSize.best(items[i].onIPhone, size)
+            items[i].alreadyTransferred = countsAsOnIPhone(items[i])
             selected.remove(items[i].object.stableKey)
         }
     }
 
+    /// Re-reads what's on this iPhone from the ledger, and what counts at the size picked now.
+    /// Call it after forgetting the history or changing the transfer size.
     func refreshTransferredFlags() {
         for i in items.indices {
-            items[i].alreadyTransferred = TransferLedger.shared.contains(camera: cameraKey, object: items[i].object)
+            items[i].onIPhone = TransferLedger.shared.copy(camera: cameraKey, object: items[i].object)
+            items[i].alreadyTransferred = countsAsOnIPhone(items[i])
         }
+    }
+
+    private func countsAsOnIPhone(_ item: CameraItem) -> Bool {
+        TransferSize.isOnIPhone(copy: item.onIPhone, kind: item.object.kind,
+                                wanted: connection.transferSize, cameraResizes: connection.cameraResizes)
     }
 }
 

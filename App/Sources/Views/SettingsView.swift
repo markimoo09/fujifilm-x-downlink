@@ -57,13 +57,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Section {
-                    Toggle("Full-size photos", isOn: $connection.fullSizeImages)
-                } header: {
-                    Text("Transfers")
-                } footer: {
-                    Text("Off lets the camera shrink JPEGs for phones (faster, smaller). RAW files that Photos can't open are saved to Files → Downlink → RAW.")
-                }
+                SizeSettingsSection()
 
                 Section {
                     LabeledContent("Remembered transfers", value: "\(TransferLedger.shared.count)")

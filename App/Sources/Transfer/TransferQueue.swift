@@ -160,9 +160,11 @@ final class TransferQueue {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         entries[index].state = .downloading(0)
-        let fullSize = connection.fullSizeImages
+        // Only JPEGs are ever asked for small; everything else is asked for as shot from the
+        // start (libfuji would switch back to originals for them, but only after reading their info).
+        let size = connection.transferSize.applied(to: obj.kind, cameraResizes: connection.cameraResizes)
         try await connection.withSession { session in
-            try await session.download(handle: obj.handle, fullSize: fullSize, to: tmp) { got, total in
+            try await session.download(handle: obj.handle, fullSize: size == .original, to: tmp) { got, total in
                 let p = total > 0 ? Double(got) / Double(total) : 0
                 Task { @MainActor [weak self] in
                     guard let self, index < self.entries.count, case .downloading = self.entries[index].state else { return }
@@ -174,8 +176,8 @@ final class TransferQueue {
 
         entries[index].state = .saving
         try await PhotoSaver.save(fileAt: tmp, filename: obj.filename, kind: obj.kind, captureDate: obj.captureDate)
-        TransferLedger.shared.record(camera: camera, object: obj)
-        library.markTransferred(obj.handle)
+        TransferLedger.shared.record(camera: camera, object: obj, size: size)
+        library.markTransferred(obj.handle, size: size)
         entries[index].state = .done
     }
 }

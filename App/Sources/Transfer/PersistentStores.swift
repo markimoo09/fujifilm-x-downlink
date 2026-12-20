@@ -9,9 +9,13 @@ let cacheWriteQueue = DispatchQueue(label: "downlink.cache-writes", qos: .utilit
 final class TransferLedger: @unchecked Sendable {
     static let shared = TransferLedger()
 
-    private struct Stored: Codable {
+    struct Stored: Codable {
+        /// Every photo with a copy on this iPhone, whatever its size.
         var keys: Set<String> = []
         var lastTransfer: [String: Date] = [:]
+        /// The ones whose copy here is only the camera's smaller one (see `insert(_:size:)`).
+        /// Optional so ledgers written before there was a choice still decode.
+        var smaller: Set<String>?
     }
 
     private let lock = NSLock()
@@ -33,14 +37,21 @@ final class TransferLedger: @unchecked Sendable {
 
     private func key(camera: String, object: CameraObject) -> String { "\(camera)|\(object.stableKey)" }
 
+    /// True if any copy of the photo is on this iPhone, original or smaller.
     func contains(camera: String, object: CameraObject) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return stored.keys.contains(key(camera: camera, object: object))
     }
 
-    func record(camera: String, object: CameraObject) {
+    /// Which copy of the photo is on this iPhone, or nil if none.
+    func copy(camera: String, object: CameraObject) -> TransferSize? {
+        lock.lock(); defer { lock.unlock() }
+        return stored.copy(of: key(camera: camera, object: object))
+    }
+
+    func record(camera: String, object: CameraObject, size: TransferSize = .original) {
         lock.lock()
-        stored.keys.insert(key(camera: camera, object: object))
+        stored.insert(key(camera: camera, object: object), size: size)
         stored.lastTransfer[camera] = Date()
         let snapshot = stored
         lock.unlock()

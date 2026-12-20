@@ -549,8 +549,8 @@ struct PhotoCell: View {
             .onDisappear { library.dropThumbnail(for: item) }
     }
 
-    /// Already transferred and not part of the current run.
-    private var onIPhone: Bool { item.alreadyTransferred && state == nil }
+    /// On this iPhone (at any size) and not part of the current run.
+    private var onIPhone: TransferSize? { state == nil ? item.onIPhone : nil }
 
     private var meta: some View {
         HStack(spacing: 5) {
@@ -568,13 +568,7 @@ struct PhotoCell: View {
     }
 
     @ViewBuilder private var iPhoneBadge: some View {
-        if onIPhone {
-            Image(systemName: "iphone")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.85))
-                .shadow(color: .black.opacity(0.7), radius: 1.5, y: 0.5)
-                .allowsHitTesting(false)
-        }
+        if let onIPhone { OnIPhoneBadge(copy: onIPhone) }
     }
 
     @ViewBuilder private var mark: some View {
@@ -635,7 +629,11 @@ struct PhotoCell: View {
     private var accessibilityText: String {
         var parts = [item.object.filename]
         if let r = item.rating, r > 0 { parts.append("\(r) stars") }
-        if item.alreadyTransferred { parts.append("already on this iPhone") }
+        switch item.onIPhone {
+        case .original: parts.append("already on this iPhone")
+        case .smaller: parts.append("smaller copy already on this iPhone")
+        case nil: break
+        }
         if selected { parts.append("selected") }
         return parts.joined(separator: ", ")
     }
@@ -663,8 +661,11 @@ struct TransferDock: View {
                 running
                     .transition(.scale(scale: 0.92).combined(with: .opacity))
             } else if count > 0 {
-                transferButton(count)
-                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+                HStack(spacing: 8) {
+                    SizePicker()
+                    transferButton(count)
+                }
+                .transition(.scale(scale: 0.92).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity)
