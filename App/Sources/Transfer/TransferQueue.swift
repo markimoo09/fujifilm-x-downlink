@@ -226,14 +226,15 @@ final class TransferQueue {
         return DownloadResume(offset: UInt32(have), size: stats.size)
     }
 
-    /// First file of a run: sets up the save queue and keeps the camera to ourselves (the
-    /// library's scan and thumbnails wait). `drainSaves` undoes it.
+    /// First file of a run: sets up the save queue, keeps the camera to ourselves (the library's
+    /// scan and thumbnails wait) and the screen on. `drainSaves` undoes it.
     private func startPipeline() -> SaveQueue {
         if let saves { return saves }
         let queue = SaveQueue()
         saves = queue
         meter = TransferMeter()
         library.pauseCameraWork()
+        ScreenAwake.hold()
         return queue
     }
 
@@ -247,6 +248,7 @@ final class TransferQueue {
         await connection.finishDownloads()
         Log.shared.info(meter.runLine())
         library.resumeCameraWork()
+        ScreenAwake.release()
     }
 
     private func discardPartial() {
