@@ -58,7 +58,12 @@ final class ConnectionManager {
     }
 
     var method: ConnectionMethod {
-        didSet { UserDefaults.standard.set(method.rawValue, forKey: "downlink.method"); disconnect() ; refreshIdlePhase() }
+        didSet {
+            UserDefaults.standard.set(method.rawValue, forKey: "downlink.method")
+            if method != oldValue { Log.shared.info("Connection method changed in Settings; disconnecting") }
+            disconnect()
+            refreshIdlePhase()
+        }
     }
     /// Advanced: lets you point the app at a camera simulator. Real cameras are always 192.168.0.1.
     var cameraIP: String {
@@ -91,6 +96,24 @@ final class ConnectionManager {
     private(set) var repairNote: String?
     /// The previous session's goodbye, while it's still being said.
     private var closing: Task<Void, Never>?
+    /// The last loop that was stopped. It may still be finishing an open (libfuji can't be
+    /// interrupted mid-call) or closing a session that landed late; the next loop waits for it,
+    /// since the camera takes one client at a time.
+    @ObservationIgnored private var stopping: Task<Void, Never>?
+    @ObservationIgnored private var pairingTask: Task<Void, Never>?
+
+    /// What it's doing while it connects, for the line under the loader ("Looking for the
+    /// camera over Bluetooth…"). Nil when there's nothing to say.
+    private(set) var status: String?
+    /// Why the last try failed, in a few words, while it tries again.
+    private(set) var lastTry: String?
+    /// What made it give up, while `.failed` shows it: decides whether it tries again by itself.
+    private var failure: Error?
+
+    #if DEBUG
+    /// Tests only: stands in for dialing the camera, so the loop can be checked without one.
+    @ObservationIgnored var dialForTesting: (() async throws -> CameraSession)?
+    #endif
 
     /// The iPhone may not know this camera's Wi-Fi yet (just paired, or it stopped joining by
     /// itself): show the network and password to join by hand. Cleared once the camera answers.
@@ -115,6 +138,8 @@ final class ConnectionManager {
         bluetooth.onStage = { [weak self] stage in self?.logStage(stage) }
         bluetooth.onWiFiState = { [weak self] on in self?.heardWhileWaiting.wifiOff = !on }
         bluetooth.onDisconnect = { [weak self] in self?.heardWhileWaiting.linkDropped = true }
+        bluetooth.onStatus = { [weak self] text in self?.status = text }
+        bluetooth.onPoweredOn = { [weak self] in self?.bluetoothCameOn() }
         refreshIdlePhase()
         #if DEBUG
         if defaults.bool(forKey: "downlink.demoJoinWiFi") {
@@ -138,21 +163,55 @@ final class ConnectionManager {
     func pair() {
         guard phase != .pairing else { return }
         stayDisconnected = false
+        failure = nil
         phase = .pairing
-        Task {
+        pairingTask = Task {
             do {
                 savedCamera = try await bluetooth.pair()
+                // Cancelled meanwhile (Cancel, Disconnect, a Settings change): that set the phase.
+                guard !Task.isCancelled else { return }
                 repairNote = nil
                 // The iPhone may not know this camera's network yet: show it until it answers.
                 wifiJoinPending = true
                 phase = .idle
-                // Unless pairing was cancelled with Disconnect meanwhile.
                 if !stayDisconnected { connect() }
             } catch {
+                if Task.isCancelled || error is CancellationError { return }
                 Log.shared.error("Pairing failed: \(error.localizedDescription)")
-                phase = .failed(error.localizedDescription)
+                fail(error, message: Self.sentence(error))
             }
         }
+    }
+
+    /// Cancel on the pairing card: stops a pairing in progress, or goes back to Connect when a
+    /// paired camera is still there to connect to.
+    func cancelPairing() {
+        if phase == .pairing { Log.shared.info("Pairing cancelled") }
+        stopPairing()
+        phase = .idle
+        refreshIdlePhase()
+    }
+
+    /// The camera couldn't be found: it may have been paired with another phone since. Shows
+    /// the pairing card; its Cancel comes back here.
+    func pairAgain() {
+        disconnect()
+        repairNote = nil
+        phase = .needsPairing
+    }
+
+    /// Gave up because the camera couldn't be found over Bluetooth, so pairing again may be
+    /// what's needed: the stage offers it next to Try again.
+    var offersPairing: Bool {
+        guard case .failed = phase, savedCamera != nil, case .notFound? = failure as? BluetoothLink.BTError else { return false }
+        return true
+    }
+
+    private func stopPairing() {
+        guard phase == .pairing else { return }
+        pairingTask?.cancel()
+        pairingTask = nil
+        bluetooth.cancelPairing()
     }
 
     func forgetCamera() {
@@ -169,9 +228,16 @@ final class ConnectionManager {
     func connect() {
         stayDisconnected = false
         guard loop == nil else { return }
+        failure = nil
+        lastTry = nil
+        status = "Connecting…"
         loopID &+= 1
         let id = loopID
-        loop = Task { await runLoop(id: id) }
+        let earlier = stopping
+        loop = Task {
+            await earlier?.value
+            await runLoop(id: id)
+        }
     }
 
     /// The Disconnect button: end the session and stay disconnected until Connect is tapped.
@@ -185,22 +251,54 @@ final class ConnectionManager {
         disconnect()
     }
 
+    /// Cancel under the loader: stop connecting, and stay disconnected until Connect is tapped.
+    func cancelConnecting() {
+        Log.shared.info("Cancelled connecting")
+        stayDisconnected = true
+        disconnect()
+    }
+
     func disconnect() {
-        loop?.cancel()
+        if let loop {
+            // Cancelling reaches an open in progress too (CameraSession.open), but it may take a
+            // moment to stop: the next loop waits for this one.
+            loop.cancel()
+            stopping = loop
+        }
         loop = nil
         keepAlive?.cancel()
         keepAlive = nil
         lostSignal?.resume(); lostSignal = nil
         // A wake still running belonged to the loop that just stopped.
         bluetooth.cancelWake()
+        stopPairing()
         if let s = session {
             session = nil
             bluetooth.forgetAccessPointState()
-            CameraSession.requestCancel()
-            Task { await s.close(graceful: true); CameraSession.clearCancel() }
+            sayGoodbye(to: s)
         }
+        failure = nil
+        status = nil
+        lastTry = nil
         phase = .idle
         refreshIdlePhase()
+    }
+
+    /// Closes `s` with a goodbye, so the camera knows the session is over, without holding up
+    /// the caller. The next connection waits for it (`closing`): the camera takes one client at
+    /// a time, and a goodbye landing in the middle of the next open would spoil it.
+    private func sayGoodbye(to s: CameraSession) {
+        let earlier = closing
+        // Stops a download in flight on it, so the goodbye goes out now, not after the file.
+        CameraSession.requestCancel()
+        closing = Task {
+            if let earlier {
+                await earlier.value
+                CameraSession.requestCancel() // the earlier goodbye cleared it
+            }
+            await s.close(graceful: true)
+            CameraSession.clearCancel()
+        }
     }
 
     /// Called by anything that hit a connection error while using the session.
@@ -217,14 +315,38 @@ final class ConnectionManager {
         lostSignal?.resume(); lostSignal = nil
     }
 
-    /// Suspends until there's a live session. Throws if the calling task is cancelled, or
-    /// if you disconnected, since then no session is coming.
+    /// Suspends until there's a live session. Throws if the calling task is cancelled or you
+    /// disconnected (`CancellationError`), or with `NotConnected` once nothing is connecting any
+    /// more (it gave up, has to pair, or a Settings change stopped it): no session is coming.
     func waitUntilConnected() async throws {
         while session == nil {
             try Task.checkCancellation()
             if stayDisconnected { throw CancellationError() }
+            if loop == nil { throw NotConnected(reason: notConnectedReason) }
             try await Task.sleep(nanoseconds: 300_000_000)
         }
+    }
+
+    /// No session is coming: the app stopped connecting. Whatever waited for the camera ends
+    /// with this, and can show `reason`.
+    struct NotConnected: LocalizedError, CustomStringConvertible {
+        let reason: String
+        var errorDescription: String? { reason }
+        var description: String { reason }
+    }
+
+    private var notConnectedReason: String {
+        switch phase {
+        case .failed(let why): return why
+        case .needsPairing, .pairing: return "The camera has to be paired first."
+        default: return "Not connected to the camera."
+        }
+    }
+
+    /// It gave up, or has to pair: only you can start it again (Try again, Reconnect, Pair).
+    private var waitsForYou: Bool {
+        if case .failed = phase { return true }
+        return phase.needsPairing
     }
 
     /// Which loop is current; a cancelled loop that finishes late must not clear a newer one.
@@ -246,25 +368,30 @@ final class ConnectionManager {
                 await withCheckedContinuation { lostSignal = $0 }
                 if Task.isCancelled { break }
                 phase = .reconnecting(attempt: 1, reason: "Connection dropped")
+                status = "Reconnecting…"
+                lastTry = "The connection to the camera dropped."
                 Log.shared.info("Reconnecting…")
             } catch is CancellationError {
                 break
             } catch BluetoothLink.BTError.needsRepair {
                 Log.shared.info("Camera was paired the old way; asking to pair again")
-                SavedCameraStore.forget()
-                savedCamera = nil
-                repairNote = BluetoothLink.BTError.needsRepair.localizedDescription
-                phase = .needsPairing
+                askToPairAgain(note: BluetoothLink.BTError.needsRepair.localizedDescription)
                 break
-            } catch let e as BluetoothLink.BTError where e.isPermanent {
-                // Retrying can't fix these; say what to do.
+            } catch BluetoothLink.BTError.forgotten {
+                // Its pairing is gone from the camera: only pairing again helps.
+                Log.shared.info("The camera no longer knows this iPhone; asking to pair again")
+                askToPairAgain(note: "The camera no longer recognises this iPhone.")
+                break
+            } catch let e as BluetoothLink.BTError where e.waitsForBluetooth || e.isPermanent {
+                // Retrying can't fix these; say what to do. Bluetooth coming on (or being
+                // allowed) carries on by itself, without the system's alert on every retry.
                 Log.shared.error("Can't connect: \(e.localizedDescription)")
-                phase = .failed(e.localizedDescription)
+                fail(e, message: Self.giveUpMessage(for: e))
                 break
             } catch {
                 if Task.isCancelled { break }
                 attempt += 1
-                let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                let reason = Self.sentence(error)
                 Log.shared.error("Connect attempt \(attempt) failed: \(reason)")
                 if method == .bluetooth {
                     if let again = error as? WakeAgain {
@@ -276,7 +403,7 @@ final class ConnectionManager {
                 // Give up only if we never got in and it keeps failing; after a successful
                 // connection we keep trying (the camera may just be asleep).
                 if !everConnected && attempt >= 6 {
-                    phase = .failed(reason + " If it keeps happening, turn the camera's Bluetooth off and on, then tap Try again.")
+                    fail(error, message: Self.giveUpMessage(for: error))
                     break
                 }
                 // Every third failure, start Bluetooth over completely: the in-app version
@@ -287,14 +414,72 @@ final class ConnectionManager {
                 if !(error is WakeAgain && showsJoinCard) {
                     phase = .reconnecting(attempt: attempt, reason: reason)
                 }
+                lastTry = Self.shortReason(for: error)
+                status = "Trying again…"
                 let delay = min(Double(attempt), 5.0)
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
         }
-        guard loopID == id else { return }
+        // Stopped from outside (Disconnect, Cancel, a Settings change): that set the phase.
+        guard loopID == id, !Task.isCancelled else { return }
         loop = nil
+        status = nil
+        lastTry = nil
+        // Gave up, or has to pair: the stage says so. Otherwise back to Connect.
         if case .failed = phase { return }
-        if !Task.isCancelled { phase = .idle }
+        if phase == .needsPairing { return }
+        refreshIdlePhase()
+    }
+
+    private func fail(_ error: Error, message: String) {
+        failure = error
+        status = nil
+        lastTry = nil
+        phase = .failed(message)
+    }
+
+    private func askToPairAgain(note: String) {
+        SavedCameraStore.forget()
+        savedCamera = nil
+        repairNote = note
+        phase = .needsPairing
+    }
+
+    /// An error as a sentence for the screen.
+    static func sentence(_ error: Error) -> String {
+        var text = ((error as? LocalizedError)?.errorDescription ?? "\(error)").trimmingCharacters(in: .whitespaces)
+        if let last = text.last, !".!?".contains(last) { text += "." }
+        return text
+    }
+
+    /// What the stage says once it stops trying: the reason, and advice that fits it. It names
+    /// no button: the stage has Try again, the library Reconnect.
+    static func giveUpMessage(for error: Error) -> String {
+        let reason = sentence(error)
+        if let bt = error as? BluetoothLink.BTError {
+            switch bt {
+            case .off: return "Bluetooth is off on this iPhone. Turn it on, and Downlink connects by itself."
+            case .notFound, .unauthorized, .unsupported, .rejected, .forgotten, .needsRepair: return reason
+            case .timeout, .disconnected, .missing:
+                return reason + " If it keeps happening, turn the camera's Bluetooth off and on."
+            }
+        }
+        if error is WakeAgain { return reason + " If it keeps happening, turn the camera's Bluetooth off and on." }
+        return reason + " If it keeps happening, turn the camera off and on."
+    }
+
+    /// Why a try failed, in a few words, for under the loader while it tries again.
+    static func shortReason(for error: Error) -> String {
+        if let bt = error as? BluetoothLink.BTError {
+            switch bt {
+            case .notFound: return "Couldn't find the camera over Bluetooth. Is it on?"
+            case .timeout: return "The camera didn't answer over Bluetooth. Is it on?"
+            case .disconnected: return "The camera's Bluetooth disconnected."
+            case .missing: return "The camera's Bluetooth didn't answer as expected."
+            default: break
+            }
+        }
+        return sentence(error)
     }
 
     private func establish() async throws {
@@ -310,7 +495,10 @@ final class ConnectionManager {
                 return finish(s)
             }
             try Task.checkCancellation()
-            if !showsJoinCard { phase = .wakingCamera }
+            if !showsJoinCard {
+                phase = .wakingCamera
+                status = "Waking the camera over Bluetooth…"
+            }
             switch rewake {
             case .freshLink: bluetooth.reset(hard: false)
             case .sameLink: bluetooth.forgetAccessPointState()
@@ -361,6 +549,22 @@ final class ConnectionManager {
 
     private func openSession() async throws -> CameraSession {
         Log.shared.info("Connecting to the camera…")
+        status = "Connecting to the camera…"
+        let s = try await dial()
+        // Stopped while it opened (Cancel, Disconnect, a Settings change): this loop is over and
+        // must not install it. Close it properly, so the camera doesn't hold on to it.
+        if Task.isCancelled {
+            Log.shared.info("Connected just as connecting was stopped; closing that connection")
+            await s.close(graceful: true)
+            throw CancellationError()
+        }
+        return s
+    }
+
+    private func dial() async throws -> CameraSession {
+        #if DEBUG
+        if let dialForTesting { return try await dialForTesting() }
+        #endif
         let mode: CameraSession.Mode = method == .bluetooth ? .xapp : .legacyWiFi
         let (host, port) = Self.endpoint(cameraIP)
         return try await CameraSession.open(ip: host, port: port, mode: mode, clientName: Self.clientName)
@@ -388,7 +592,9 @@ final class ConnectionManager {
         let start = Date()
         var lastError: Error?
         var onNetwork = CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP)
-        while Date().timeIntervalSince(start) < timeout {
+        let waitingStatus = "Waiting for the camera's Wi-Fi…"
+        status = waitingStatus
+        while true {
             try Task.checkCancellation()
             if phase != waiting { phase = waiting }
             if CameraWiFi.isOnCameraNetwork(cameraIP: cameraIP) {
@@ -401,6 +607,7 @@ final class ConnectionManager {
                 } catch let e as CameraError where !e.isCancelled {
                     // Wrong network (a home router refuses) or the camera isn't ready yet.
                     lastError = e
+                    status = waitingStatus
                 }
             } else {
                 onNetwork = false
@@ -408,6 +615,9 @@ final class ConnectionManager {
             if let wait, let why = wait.check(waited: Date().timeIntervalSince(start), heard: heardWhileWaiting) {
                 throw why
             }
+            // Checked after a try, not before it: iOS suspends the app while you join the network
+            // in Settings, and back after the deadline it must still try the network you joined.
+            if Date().timeIntervalSince(start) >= timeout { break }
             try await Task.sleep(nanoseconds: 2_000_000_000)
         }
         if case .joinWiFi(let ssid, _) = waiting {
@@ -432,6 +642,9 @@ final class ConnectionManager {
 
     private func finish(_ s: CameraSession) {
         session = s
+        status = nil
+        lastTry = nil
+        failure = nil
         cameraName = s.cameraName.isEmpty ? (savedCamera?.name ?? "Camera") : s.cameraName
         connectionGeneration += 1
         phase = .connected
@@ -471,7 +684,10 @@ final class ConnectionManager {
             if session == nil {
                 // After Disconnect, only Connect brings the camera back, not work left running.
                 if stayDisconnected { throw CancellationError() }
-                if loop == nil { connect() }
+                if loop == nil {
+                    if waitsForYou { throw NotConnected(reason: notConnectedReason) }
+                    connect()
+                }
                 try await waitUntilConnected()
             }
             guard let s = session else { continue }
@@ -549,17 +765,13 @@ final class ConnectionManager {
     private func closeForBackground() {
         backgroundGoodbye?.cancel()
         backgroundGoodbye = nil
-        guard let s = session else { return endBackgroundTask() }
+        guard session != nil else { return endBackgroundTask() }
         Log.shared.info("App in background: closing the camera session")
-        session = nil
-        bluetooth.forgetAccessPointState()
         disconnect()
-        closing = Task {
-            CameraSession.requestCancel()
-            await s.close(graceful: true)
-            CameraSession.clearCancel()
+        let goodbye = closing
+        Task {
+            await goodbye?.value
             self.endBackgroundTask()
-            self.closing = nil
         }
     }
 
@@ -580,9 +792,27 @@ final class ConnectionManager {
         if UserDefaults.standard.bool(forKey: "downlink.demoJoinWiFi") { return }
         if stayDisconnected { return }
         if session == nil, loop == nil, phase != .needsPairing, phase != .pairing {
-            if case .failed = phase { return }
+            // After giving up: coming back is when the camera is most likely on, so look again,
+            // unless only you can fix what stopped it.
+            if case .failed = phase, !retriesByItself { return }
             connect()
         }
+    }
+
+    /// After a give-up: whether trying again without being asked could work.
+    private var retriesByItself: Bool {
+        guard let bt = failure as? BluetoothLink.BTError else { return true }
+        if bt.waitsForBluetooth { return bluetooth.isPoweredOn }
+        return !bt.isPermanent
+    }
+
+    /// Bluetooth came on (or Downlink was allowed to use it): carry on if that's what stopped it.
+    /// Called by the Bluetooth link; internal so tests can stand in for it.
+    func bluetoothCameOn() {
+        guard case .failed = phase, let bt = failure as? BluetoothLink.BTError, bt.waitsForBluetooth,
+              !stayDisconnected, loop == nil else { return }
+        Log.shared.info("Bluetooth is on; connecting")
+        connect()
     }
 }
 
