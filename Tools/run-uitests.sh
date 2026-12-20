@@ -9,6 +9,9 @@
 #   HOST_HOOKS=<dir>     extra handshakes: a test signalling "host-foo" runs <dir>/host-foo
 #                        (with the container name as $1), e.g. to change the card
 #   KEEP_VCAM=1          leave the camera running afterwards
+#   KEEP_SIM=1           leave the simulator booted afterwards (it's shut down by default:
+#                        idle simulators keep the Mac busy)
+# Builds run at low priority on 4 cores without parallel test clones, so the Mac stays usable.
 # Handshakes a test can ask for: restart-camera, stop-camera, start-camera, slow-link, fast-link.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -46,6 +49,7 @@ cleanup() {
   kill $WATCHER 2>/dev/null || true
   wait $WATCHER 2>/dev/null || true
   [ -n "$KEEP_VCAM" ] || docker rm -f "$NAME" >/dev/null 2>&1 || true
+  [ -n "$KEEP_SIM" ] || xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -57,6 +61,6 @@ ONLY="-only-testing:DownlinkUITests"
 if [ $# -gt 0 ]; then ONLY=""; for t in "$@"; do ONLY="$ONLY -only-testing:$t"; done; fi
 
 TEST_RUNNER_DOWNLINK_VCAM=1 TEST_RUNNER_DOWNLINK_SIGNAL_DIR="$SIG" TEST_RUNNER_DOWNLINK_CAMERA_ADDRESS="$ADDRESS" \
-xcodebuild -project "$ROOT/Downlink.xcodeproj" -scheme Downlink -destination "id=$UDID" ${DERIVED_DATA:+-derivedDataPath "$DERIVED_DATA"} \
-  $ONLY test CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "Test Case|error|XCTAssert|\[host\]|TEST (SUCCEEDED|FAILED)"
+nice -n 15 xcodebuild -project "$ROOT/Downlink.xcodeproj" -scheme Downlink -destination "id=$UDID" ${DERIVED_DATA:+-derivedDataPath "$DERIVED_DATA"} \
+  -jobs 4 -parallel-testing-enabled NO $ONLY test CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "Test Case|error|XCTAssert|\[host\]|TEST (SUCCEEDED|FAILED)"
 echo "Signals and screenshots: $SIG"
