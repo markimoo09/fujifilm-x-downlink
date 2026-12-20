@@ -480,7 +480,10 @@ static int ds_liveview_stop_impl(ds_session *s) {
     s->info_handle = -1;
     s->dl.d226 = -1; // back in the gallery, setup has set it to 0
     int rc = fuji_end_liveview(s->r);
-    if (rc == 0) rc = fuji_config_image_gallery(s->r);
+    // A start that failed part-way leaves no capture to end, and the camera refuses that. The
+    // gallery must come back all the same: left in remote mode, the camera refuses to describe
+    // every photo after (13 December, ~250 photos skipped). Not over a dead link, though.
+    if (rc == 0 || rc == PTP_CHECK_CODE) rc = fuji_config_image_gallery(s->r);
     ptp_mutex_unlock(s->r);
     return rc;
 }
