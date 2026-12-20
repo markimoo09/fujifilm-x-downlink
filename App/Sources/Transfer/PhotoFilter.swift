@@ -46,7 +46,9 @@ struct PhotoFilter: Codable, Equatable, Sendable {
 
     func matchesKind(_ kind: FileKind) -> Bool { kinds.isEmpty || kinds.contains(kind) }
 
-    func matchesDate(_ captured: Date?, lastTransfer: Date?, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+    /// `sent`: the photo is on this iPhone. Only "Since last transfer" asks, for a photo taken
+    /// in the same second as the newest one sent (a burst): it's new unless it went across too.
+    func matchesDate(_ captured: Date?, lastTransfer: Date?, sent: Bool = true, now: Date = Date(), calendar: Calendar = .current) -> Bool {
         switch date {
         case .any:
             return true
@@ -54,7 +56,7 @@ struct PhotoFilter: Codable, Equatable, Sendable {
             // Never transferred before: everything counts as new.
             guard let lastTransfer else { return true }
             guard let captured else { return true }
-            return captured > lastTransfer
+            return captured > lastTransfer || (captured == lastTransfer && !sent)
         default:
             guard let captured else { return false }
             if let lower = earliestDate(lastTransfer: lastTransfer, now: now, calendar: calendar), captured < lower { return false }

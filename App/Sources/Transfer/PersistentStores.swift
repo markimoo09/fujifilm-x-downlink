@@ -12,7 +12,11 @@ final class TransferLedger: @unchecked Sendable {
     struct Stored: Codable {
         /// Every photo with a copy on this iPhone, whatever its size.
         var keys: Set<String> = []
-        var lastTransfer: [String: Date] = [:]
+        /// Per camera, when the newest photo sent was taken, as the camera wrote it
+        /// ("20261213T073500"), for "Since last transfer". It used to be the iPhone's time of the
+        /// last save (`lastTransfer`, still in older ledgers and ignored now), which hid every
+        /// photo a stopped run hadn't reached. Optional so older ledgers still decode.
+        var newestSent: [String: String]?
         /// The ones whose copy here is only the camera's smaller one (see `insert(_:size:)`).
         /// Optional so ledgers written before there was a choice still decode.
         var smaller: Set<String>?
@@ -31,6 +35,13 @@ final class TransferLedger: @unchecked Sendable {
         let migrated = Set(stored.keys.map(CameraObject.keyWithoutSize))
         if migrated != stored.keys {
             stored.keys = migrated
+            save(stored)
+        }
+        // Ledgers from before `newestSent`: work it out from the photos already sent, whose
+        // keys carry their capture time. The old wall-clock date is dropped: it hid the photos
+        // a stopped run never sent (13 December), and this brings them back.
+        if stored.newestSent == nil {
+            stored.newestSent = Self.newestSent(in: stored.keys)
             save(stored)
         }
     }
@@ -52,16 +63,62 @@ final class TransferLedger: @unchecked Sendable {
     func record(camera: String, object: CameraObject, size: TransferSize = .original) {
         lock.lock()
         stored.insert(key(camera: camera, object: object), size: size)
-        stored.lastTransfer[camera] = Date()
+        if let taken = Self.captureStamp(object.dateString), taken > (stored.newestSent?[camera] ?? "") {
+            stored.newestSent = (stored.newestSent ?? [:]).merging([camera: taken]) { _, new in new }
+        }
         let snapshot = stored
         lock.unlock()
         save(snapshot)
     }
 
-    /// When the last transfer from this camera finished, for "Since last transfer".
+    /// "Since last transfer" shows photos taken after this: when the newest photo sent from this
+    /// camera was taken, by the camera's clock. Transfers go oldest first, so a stopped run's
+    /// leftovers are all newer and stay listed, and the iPhone's clock never comes into it.
+    /// nil before the first transfer.
     func lastTransfer(camera: String) -> Date? {
         lock.lock(); defer { lock.unlock() }
-        return stored.lastTransfer[camera]
+        return stored.newestSent?[camera].flatMap { PTPDate.parse($0) }
+    }
+
+    /// A run sent photos taken after one it couldn't send: "Since last transfer" moves back to
+    /// the newest photo sent before `object`, so the one that failed is still listed to retry.
+    /// (The newer ones that went across show too, marked as on this iPhone.)
+    func keepListed(camera: String, object: CameraObject) {
+        guard let taken = Self.captureStamp(object.dateString) else { return }
+        lock.lock()
+        guard let newest = stored.newestSent?[camera], newest >= taken else { lock.unlock(); return }
+        let sentBefore = Self.newestSent(in: stored.keys, camera: camera, before: taken)
+        stored.newestSent?[camera] = sentBefore
+        let snapshot = stored
+        lock.unlock()
+        save(snapshot)
+    }
+
+    /// The first 15 characters of a camera date ("20261213T073500"), which sort in time order;
+    /// nil for a file without one.
+    static func captureStamp(_ dateString: String) -> String? {
+        dateString.count >= 15 ? String(dateString.prefix(15)) : nil
+    }
+
+    /// The newest capture stamp per camera among ledger keys ("camera|filename|date"), or for
+    /// one camera only, and only stamps before `before`.
+    static func newestSent(in keys: Set<String>) -> [String: String] {
+        var newest: [String: String] = [:]
+        for key in keys {
+            guard let (camera, stamp) = cameraAndStamp(key) else { continue }
+            if stamp > newest[camera] ?? "" { newest[camera] = stamp }
+        }
+        return newest
+    }
+
+    private static func newestSent(in keys: Set<String>, camera: String, before: String) -> String? {
+        keys.compactMap(cameraAndStamp).filter { $0.camera == camera && $0.stamp < before }.map(\.stamp).max()
+    }
+
+    private static func cameraAndStamp(_ key: String) -> (camera: String, stamp: String)? {
+        let parts = key.split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count >= 3, let stamp = captureStamp(String(parts[parts.count - 1])) else { return nil }
+        return (parts.dropLast(2).joined(separator: "|"), stamp)
     }
 
     func reset() {

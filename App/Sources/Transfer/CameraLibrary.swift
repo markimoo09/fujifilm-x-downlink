@@ -80,7 +80,16 @@ final class CameraLibrary {
         self.filter = FilterStore.load()
     }
 
-    var lastTransferDate: Date? { TransferLedger.shared.lastTransfer(camera: cameraKey) }
+    /// Where "Since last transfer" starts: the ledger's, or while a transfer runs, the one it
+    /// had when the run started (see `holdSinceLastTransfer`).
+    var lastTransferDate: Date? { heldBound.map(\.date) ?? TransferLedger.shared.lastTransfer(camera: cameraKey) }
+
+    /// Each photo a run saves moves "Since last transfer" on; the grid keeps the bound it had
+    /// when the run started until the run is over, so nothing leaves the screen mid-run.
+    func holdSinceLastTransfer() { heldBound = HeldBound(date: TransferLedger.shared.lastTransfer(camera: cameraKey)) }
+    func releaseSinceLastTransfer() { heldBound = nil }
+    private struct HeldBound { let date: Date? }
+    private var heldBound: HeldBound?
 
     /// Items that pass every filter (rating known and matching).
     var matching: [CameraItem] {
@@ -90,7 +99,7 @@ final class CameraLibrary {
 
     private func shows(_ item: CameraItem, lastTransfer: Date?) -> Bool {
         filter.matchesKind(item.object.kind)
-            && filter.matchesDate(item.object.captureDate, lastTransfer: lastTransfer)
+            && filter.matchesDate(item.object.captureDate, lastTransfer: lastTransfer, sent: item.onIPhone != nil)
             && filter.matchesRating(item.rating) == true
     }
 
@@ -1004,7 +1013,9 @@ struct HeaderPolicy: Sendable {
     }
 
     private func passesKindAndDate(_ obj: CameraObject) -> Bool {
-        filter.matchesKind(obj.kind) && filter.matchesDate(obj.captureDate, lastTransfer: lastTransfer)
+        filter.matchesKind(obj.kind)
+            && filter.matchesDate(obj.captureDate, lastTransfer: lastTransfer,
+                                  sent: filter.date != .sinceLastTransfer || TransferLedger.shared.contains(camera: camera, object: obj))
     }
 }
 

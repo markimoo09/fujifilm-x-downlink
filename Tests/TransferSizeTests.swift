@@ -30,7 +30,7 @@ final class TransferSizeTests: XCTestCase {
         XCTAssertEqual(stored.keys, [key])
         XCTAssertNil(stored.smaller)
         XCTAssertEqual(stored.copy(of: key), .original)
-        XCTAssertEqual(stored.lastTransfer["X-M5"], Date(timeIntervalSinceReferenceDate: 788_000_000))
+        XCTAssertNil(stored.newestSent, "the old wall-clock lastTransfer is dropped; the bound is worked out again from the keys")
     }
 
     func testASmallerCopyIsRememberedAsSmaller() {
