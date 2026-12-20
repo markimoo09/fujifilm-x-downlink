@@ -64,6 +64,7 @@ final class TransferQueue {
         self.connection = connection
         self.library = library
         self.runStore = runStore
+        Self.removeLeftoverDownloads()
         if let run = runStore.load() {
             unfinished = run
             record = run
@@ -448,7 +449,7 @@ final class TransferQueue {
 
         if partial?.index != index {
             discardPartial()
-            partial = (index, FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + obj.filename), nil)
+            partial = (index, Self.downloadFile(for: obj.filename), nil)
         }
         let tmp = partial!.url
 
@@ -535,6 +536,26 @@ final class TransferQueue {
     private func discardPartial() {
         if let partial { try? FileManager.default.removeItem(at: partial.url) }
         partial = nil
+    }
+
+    /// Where a photo downloads to before it's saved: "<UUID>-DSCF1234.JPG" in the temporary folder.
+    static func downloadFile(for filename: String, in folder: URL = FileManager.default.temporaryDirectory) -> URL {
+        folder.appendingPathComponent(UUID().uuidString + "-" + filename)
+    }
+
+    /// Removes part-downloaded photos an earlier launch left behind. A run removes its own once
+    /// they're saved or it stops, but an app ended mid-file never gets the chance, and nothing
+    /// would open them again: each one stayed, up to a photo's size, for good. Called at launch,
+    /// before any run.
+    static func removeLeftoverDownloads(in folder: URL = FileManager.default.temporaryDirectory) {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
+        var removed = 0
+        for name in names where name.count > 37 && UUID(uuidString: String(name.prefix(36))) != nil
+            && name[name.index(name.startIndex, offsetBy: 36)] == "-" {
+            if (try? fm.removeItem(at: folder.appendingPathComponent(name))) != nil { removed += 1 }
+        }
+        if removed > 0 { Log.shared.info("Removed \(removed) part-downloaded photo(s) left from before") }
     }
 
     /// Saves a downloaded file to Photos and records it. Runs on the save queue, in order.

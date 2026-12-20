@@ -280,6 +280,23 @@ final class TransferFixTests: XCTestCase {
         XCTAssertFalse(queue.isRunning)
     }
 
+    /// An app ended mid-file leaves its part-download in the temporary folder; the next launch
+    /// removes it (and an empty one), and nothing else there.
+    func testPartDownloadsAnEndedAppLeftAreRemovedAtLaunch() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("leftovers-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        fm.createFile(atPath: TransferQueue.downloadFile(for: "DSCF1007.JPG", in: folder).path, contents: Data(count: 2048))
+        fm.createFile(atPath: TransferQueue.downloadFile(for: "DSCF1005.JPG", in: folder).path, contents: nil)
+        let others = ["unfinished-\(UUID().uuidString).json", "speed-test-\(UUID().uuidString)", UUID().uuidString, "notes.txt"]
+        for name in others { fm.createFile(atPath: folder.appendingPathComponent(name).path, contents: nil) }
+
+        TransferQueue.removeLeftoverDownloads(in: folder)
+
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: folder.path)), Set(others))
+    }
+
     // MARK: No camera coming (NotConnected)
 
     /// Nothing is connecting any more (here no camera is paired, as after Forget this camera):
