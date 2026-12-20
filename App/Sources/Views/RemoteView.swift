@@ -14,7 +14,11 @@ final class RemoteController {
 
     private var loop: Task<Void, Never>?
 
-    func start(connection: ConnectionManager) {
+    /// Live view has the camera to itself: the library's scan and thumbnails wait until it
+    /// ends, then the card is checked again. A GetObjectInfo slipped in while the camera was
+    /// switching modes was refused, and the scan took each refusal for "not a file" (the
+    /// owner's 13 December log lost about 250 photos from the grid that way).
+    func start(connection: ConnectionManager, library: CameraLibrary) {
         guard loop == nil, let session = connection.session else { return }
         guard session.supportsRemote else {
             message = "This connection doesn't support remote shooting. On some cameras you need to start the connection from the camera's remote shooting menu."
@@ -22,6 +26,7 @@ final class RemoteController {
         }
         isStarting = true
         message = nil
+        library.pauseCameraWork()
         loop = Task {
             do {
                 try await session.startLiveView()
@@ -46,16 +51,23 @@ final class RemoteController {
                 message = "\(error)"
             }
             isStarting = false
-            if isLive {
-                isLive = false
-                try? await session.stopLiveView()
-            }
+            isLive = false
+            // Back to the gallery, after a start that failed part way too: it may have left the
+            // camera in remote mode, where it refuses to describe its photos.
+            try? await session.stopLiveView()
+            library.resumeCameraWork()
+            library.rescan()
             loop = nil
         }
     }
 
     func stop() {
         loop?.cancel()
+    }
+
+    /// Reconnected: "Connection dropped…" no longer holds.
+    func connectionBack() {
+        if !isLive, !isStarting { message = nil }
     }
 
     func shoot(connection: ConnectionManager) {
@@ -74,7 +86,9 @@ final class RemoteController {
 
 struct RemoteView: View {
     @Environment(ConnectionManager.self) private var connection
+    @Environment(CameraLibrary.self) private var library
     @Environment(TransferQueue.self) private var queue
+    @Environment(\.scenePhase) private var scenePhase
     @State private var remote = RemoteController()
 
     var body: some View {
@@ -110,7 +124,7 @@ struct RemoteView: View {
 
             HStack {
                 Button(remote.isLive ? "Stop" : "Live view") {
-                    remote.isLive ? remote.stop() : remote.start(connection: connection)
+                    remote.isLive ? remote.stop() : remote.start(connection: connection, library: library)
                 }
                 .buttonStyle(GlassPillStyle())
                 .disabled(!(canStart || remote.isLive))
@@ -131,6 +145,9 @@ struct RemoteView: View {
         }
         .background(Backdrop())
         .onDisappear { remote.stop() }
+        // Not streaming frames from the background, where iOS may close the session under it.
+        .onChange(of: scenePhase) { _, phase in if phase == .background { remote.stop() } }
+        .onChange(of: connection.phase.isConnected) { _, connected in if connected { remote.connectionBack() } }
     }
 
     private var canStart: Bool { connection.phase.isConnected && !remote.isStarting && !queue.isRunning }
