@@ -29,12 +29,16 @@ final class ConnectionLifecycleUITests: XCTestCase {
         let start = Date()
         XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10), "no loader while the camera is off")
         attachScreenshot(app, "off-at-launch-loader")
+        // While it tries again, the loader says why the last try failed.
+        let why = app.staticTexts["Couldn't reach the camera."]
+        XCTAssertTrue(why.waitForExistence(timeout: 15), "the loader never said why connecting failed")
+        attachScreenshot(app, "off-at-launch-retrying")
 
         let tryAgain = app.buttons["Try again"]
         XCTAssertTrue(tryAgain.waitForExistence(timeout: 180), "never gave up with the camera off")
         note("camera off at launch: Try again after \(Int(Date().timeIntervalSince(start))) s")
-        let why = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'If it keeps happening'")).firstMatch
-        if why.exists { note("give-up text: \(why.label)") }
+        let gaveUp = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'If it keeps happening'")).firstMatch
+        if gaveUp.exists { note("give-up text: \(gaveUp.label)") }
         attachScreenshot(app, "off-at-launch-gave-up")
 
         handshake("start-camera")
@@ -91,6 +95,25 @@ final class ConnectionLifecycleUITests: XCTestCase {
         note("gave up with photos: \(whyText)")
         attachScreenshot(app, "gave-up-with-photos")
         XCTAssertFalse(whyText.contains("tap Try again"), "the message says to tap Try again, but the button there is Reconnect")
+    }
+
+    /// No paired camera (a real camera's address, so the app pairs over Bluetooth): Pair fails
+    /// here at once (the simulator has no Bluetooth LE; on a phone, say, not confirmed in time).
+    /// Try again has to bring back the pairing card with its Pair button, not a Connect button
+    /// that only ends up where it started.
+    func testTryAgainAfterAFailedPairingBringsBackThePairCard() throws {
+        let app = launchApp(address: "192.168.0.1")
+        let pair = app.buttons["Pair"]
+        XCTAssertTrue(pair.waitForExistence(timeout: 15), "no pairing card without a paired camera (premise)")
+        attachScreenshot(app, "pairing-card")
+        pair.tap()
+        let tryAgain = app.buttons["Try again"]
+        XCTAssertTrue(tryAgain.waitForExistence(timeout: 60), "pairing didn't fail on the simulator (premise)")
+        attachScreenshot(app, "pairing-failed")
+        tryAgain.tap()
+        XCTAssertTrue(pair.waitForExistence(timeout: 15), "Try again after a failed pairing didn't bring back Pair")
+        XCTAssertFalse(app.buttons["Connect"].exists, "Connect offered with no camera paired")
+        attachScreenshot(app, "pairing-try-again")
     }
 
     // MARK: 2. Camera goes away while browsing
@@ -256,7 +279,7 @@ final class ConnectionLifecycleUITests: XCTestCase {
 
     // MARK: Helpers
 
-    private func launchApp() -> XCUIApplication {
+    private func launchApp(address: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         addUIInterruptionMonitor(withDescription: "Permissions") { alert in
             for label in ["Allow Full Access", "Allow", "OK"] where alert.buttons[label].exists {
@@ -265,7 +288,7 @@ final class ConnectionLifecycleUITests: XCTestCase {
             }
             return false
         }
-        let address = ProcessInfo.processInfo.environment["DOWNLINK_CAMERA_ADDRESS"] ?? "127.0.0.1"
+        let address = address ?? ProcessInfo.processInfo.environment["DOWNLINK_CAMERA_ADDRESS"] ?? "127.0.0.1"
         app.launchArguments += ["-downlink.cameraIP", address, "-downlink.method", "bluetooth", "-downlink.uitest", "1"]
         app.launch()
         return app

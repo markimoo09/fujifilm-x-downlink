@@ -95,7 +95,8 @@ private struct ConnectControls: View {
                     SweepLoader()
                         .frame(width: 128)
                         .accessibilityLabel(status)
-                    // The one thing worth words while it connects: the camera waiting on you.
+                    // The camera waiting on you comes first. Otherwise one quiet line on what it's
+                    // doing, and after a failed try, why, fainter beneath it.
                     if let ask {
                         Text(ask)
                             .font(.system(size: 14))
@@ -103,11 +104,30 @@ private struct ConnectControls: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 40)
                             .transition(.opacity)
+                    } else if showsProgress, let line = connection.status {
+                        VStack(spacing: 5) {
+                            Text(line)
+                                .font(.system(size: 14))
+                                .foregroundStyle(Theme.secondary)
+                            if let why = connection.lastTry {
+                                Text(why)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.tertiary)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 40)
+                        .contentTransition(.opacity)
+                        .transition(.opacity)
                     }
-                    Button("Cancel") { connection.disconnectByUser() }
+                    Button("Cancel") { connection.cancelConnecting() }
                         .buttonStyle(QuietButtonStyle())
                 }
                 .animation(.smooth(duration: 0.4), value: ask)
+                .animation(.smooth(duration: 0.3), value: connection.status)
+                .animation(.smooth(duration: 0.3), value: connection.lastTry)
                 .transition(.opacity)
             } else {
                 switch connection.phase {
@@ -126,6 +146,11 @@ private struct ConnectControls: View {
                             .padding(.horizontal, 40)
                         Button("Try again") { connection.connect() }
                             .buttonStyle(GlassPillStyle())
+                        // Not found over Bluetooth: it may have been paired with another phone since.
+                        if connection.offersPairing {
+                            Button("Pair again") { connection.pairAgain() }
+                                .buttonStyle(QuietButtonStyle())
+                        }
                     }
                     .transition(.opacity)
                 default:
@@ -135,8 +160,15 @@ private struct ConnectControls: View {
         }
     }
 
+    /// The Wi-Fi card says what's going on while it's up; the line would only repeat it.
+    private var showsProgress: Bool {
+        if case .joinWiFi = connection.phase { return false }
+        return true
+    }
+
     /// What the loader says to VoiceOver.
     private var status: String {
+        if let line = connection.status { return line }
         switch connection.phase {
         case .wakingCamera: return "Waking the camera's Wi-Fi"
         case .joinWiFi: return "Waiting for the camera's Wi-Fi"
@@ -489,12 +521,21 @@ struct NextStepCard: View {
                                 .foregroundStyle(Theme.secondary)
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
+                            Button("Cancel") { connection.cancelPairing() }
+                                .buttonStyle(QuietButtonStyle())
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        .padding(.top, 12)
                     } else {
-                        Button("Pair") { connection.pair() }
-                            .buttonStyle(PrimaryButtonStyle())
+                        VStack(spacing: 6) {
+                            Button("Pair") { connection.pair() }
+                                .buttonStyle(PrimaryButtonStyle())
+                            // Came here from "Pair again": the paired camera is still there to go back to.
+                            if connection.savedCamera != nil {
+                                Button("Cancel") { connection.cancelPairing() }
+                                    .buttonStyle(QuietButtonStyle())
+                            }
+                        }
                     }
                 }
             }
