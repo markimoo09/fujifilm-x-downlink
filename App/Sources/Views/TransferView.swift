@@ -590,7 +590,18 @@ struct PhotoCell: View {
             badge("checkmark", fill: Theme.live)
                 .transition(.scale.combined(with: .opacity))
         case .failed:
-            badge("exclamationmark", fill: Theme.alert)
+            // Picked for another go until you tap it: then a red ring, so the failure still shows.
+            Button(action: toggle) {
+                Group {
+                    if selected { badge("exclamationmark", fill: Theme.alert) } else { SelectionCircle(selected: false, ring: Theme.alert) }
+                }
+                .padding(8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(-8)
+            .sensoryFeedback(.selection, trigger: selected)
+            .accessibilityLabel(selected ? "Failed, deselect" : "Failed, select")
         case .saving, .downloading:
             ProgressView().controlSize(.mini).tint(.white)
                 .frame(width: 22, height: 22)
