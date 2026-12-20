@@ -35,6 +35,7 @@
 		5DEF302C671866C107022A35 /* WiFiWaitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5725DEFDAD9874AC094E1A95 /* WiFiWaitTests.swift */; };
 		6385437DAB2E42C49BF18F05 /* fuji_data.c in Sources */ = {isa = PBXBuildFile; fileRef = 77D2565EE6392D9EDA60E077 /* fuji_data.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		63E802574106702B57832EC0 /* TransferQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75502269A484382BE635225D /* TransferQueue.swift */; };
+		6549674A6D93BA8540384E0C /* TransferPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12EAAF6229810FC75F018C26 /* TransferPipelineTests.swift */; };
 		67A2432287FAA4543EA91223 /* ip.c in Sources */ = {isa = PBXBuildFile; fileRef = 3823E3DF631FA604F84FC7D9 /* ip.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		688238857D2E955785ABB613 /* x-t3.png in Resources */ = {isa = PBXBuildFile; fileRef = 72F8AD4E92CA1E5015B001AA /* x-t3.png */; };
 		6D78130480FD9AA9B4EADE89 /* CameraWiFi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9921BC70F992B1F8E552D019 /* CameraWiFi.swift */; };
@@ -44,6 +45,7 @@
 		83625CA67E2B591838585BB1 /* conv.c in Sources */ = {isa = PBXBuildFile; fileRef = 00F7F4DC21F71A4A6B93EB38 /* conv.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		84084D98ADD22EFB79B3FDDD /* RemoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EFC2FE26A51D1CF18A4F492 /* RemoteView.swift */; };
 		8557E1A415F9729E7D31DB94 /* ConnectionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A49ECFF81AB410F6A73388E0 /* ConnectionManager.swift */; };
+		88D092C0F821E033AFD25128 /* TransferMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42990555C65918F56BF5777C /* TransferMeter.swift */; };
 		8C66762E2EA7C7BD6288D24A /* Lightbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2B57E9CB72F01A78F6A9E49 /* Lightbox.swift */; };
 		8CD156A6F345D782DE4F9B2A /* liveview.c in Sources */ = {isa = PBXBuildFile; fileRef = 67BB673D8D4D8A555D45D638 /* liveview.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		8F1667DF013614DC947591FD /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DDBD46FCC28B59B70679EED /* Keychain.swift */; };
@@ -76,6 +78,7 @@
 		E9C55F8184841922BC4CC439 /* TransferView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5EA40667839BFDD0623F6BD /* TransferView.swift */; };
 		E9EC08D1010A5D425C62E573 /* ds_bridge.c in Sources */ = {isa = PBXBuildFile; fileRef = 451FEC71344AA3DCC16A051F /* ds_bridge.c */; };
 		EA9AA9D5001232D56C6301DC /* TransferSize.swift in Sources */ = {isa = PBXBuildFile; fileRef = 222548117EE92549BF3AEC88 /* TransferSize.swift */; };
+		EBF38332A6ED7C70CA85D919 /* SaveQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 294C5591BAE03B279D4C89D5 /* SaveQueue.swift */; };
 		EC7EAD918ACE6648455F5D02 /* rated-xmp-5.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 3B19613AA2969A9A9ABCF5BD /* rated-xmp-5.jpg */; };
 		F067A494968F018A6C9C67A2 /* x-m5.png in Resources */ = {isa = PBXBuildFile; fileRef = BDA5B754CF10D674C20F3A6E /* x-m5.png */; };
 		F1665DC86A18396CD58D7A9B /* discovery.c in Sources */ = {isa = PBXBuildFile; fileRef = 568B96A437A7D22885658190 /* discovery.c */; settings = {COMPILER_FLAGS = "-w"; }; };
@@ -113,6 +116,7 @@
 		09A427C4B6D0773098C2F8DA /* PhotoSizeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoSizeUITests.swift; sourceTree = "<group>"; };
 		0A0FDE6463A2412E8BF0B94A /* transport.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = transport.c; sourceTree = "<group>"; };
 		111D4A344E846BF304505A1E /* CameraCatalogue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraCatalogue.swift; sourceTree = "<group>"; };
+		12EAAF6229810FC75F018C26 /* TransferPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferPipelineTests.swift; sourceTree = "<group>"; };
 		13E09A5B2EDC1FE315C5105F /* x-s20.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "x-s20.png"; sourceTree = "<group>"; };
 		1540946D9A4D61859A64B512 /* ScreenshotTour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotTour.swift; sourceTree = "<group>"; };
 		16D22152651352D90BF1C275 /* x-pro3.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "x-pro3.png"; sourceTree = "<group>"; };
@@ -121,6 +125,7 @@
 		20ECB20FCE6A88B535137FE2 /* canon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = canon.c; sourceTree = "<group>"; };
 		222548117EE92549BF3AEC88 /* TransferSize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferSize.swift; sourceTree = "<group>"; };
 		245A121800B8AF784058C90B /* x-t50.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "x-t50.png"; sourceTree = "<group>"; };
+		294C5591BAE03B279D4C89D5 /* SaveQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveQueue.swift; sourceTree = "<group>"; };
 		2BC445BDE0E5D7555DFDCDBA /* exif.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = exif.c; sourceTree = "<group>"; };
 		2EC00BB32F6D07D781467C63 /* TransferQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferQueueTests.swift; sourceTree = "<group>"; };
 		33EDD5E6BBBEB8385BB4B046 /* ds_internal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ds_internal.h; sourceTree = "<group>"; };
@@ -132,6 +137,7 @@
 		3C4BD4DB92EA6B804E72657B /* RatingReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RatingReaderTests.swift; sourceTree = "<group>"; };
 		402A76F66DFC7D6928CE4E05 /* TransferFlowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferFlowUITests.swift; sourceTree = "<group>"; };
 		4156324A0011669D81945253 /* FileKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileKind.swift; sourceTree = "<group>"; };
+		42990555C65918F56BF5777C /* TransferMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferMeter.swift; sourceTree = "<group>"; };
 		42D8FD04C719295C9EA54CC2 /* app.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = app.h; sourceTree = "<group>"; };
 		451FEC71344AA3DCC16A051F /* ds_bridge.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ds_bridge.c; sourceTree = "<group>"; };
 		46D6D60D1076AFBA7B53EF98 /* fujiptp.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = fujiptp.h; sourceTree = "<group>"; };
@@ -305,6 +311,7 @@
 				3C4BD4DB92EA6B804E72657B /* RatingReaderTests.swift */,
 				749D9EE959B94AC5E52158B9 /* ScanPipelineTests.swift */,
 				A37BED820DAE64C4B984C046 /* ThumbnailHeaderTests.swift */,
+				12EAAF6229810FC75F018C26 /* TransferPipelineTests.swift */,
 				2EC00BB32F6D07D781467C63 /* TransferQueueTests.swift */,
 				6A2DA5AB664185987E31FAB9 /* TransferSizeTests.swift */,
 				5F154F8B6FDDE9B85769978E /* WiFiProfileTests.swift */,
@@ -445,6 +452,8 @@
 				BDBCDD894F5A75818E033FFD /* PersistentStores.swift */,
 				DCB1E961DE4F4E29EE4763A0 /* PhotoFilter.swift */,
 				034F0768CA28BB91F41E295B /* RatingReader.swift */,
+				294C5591BAE03B279D4C89D5 /* SaveQueue.swift */,
+				42990555C65918F56BF5777C /* TransferMeter.swift */,
 				75502269A484382BE635225D /* TransferQueue.swift */,
 				222548117EE92549BF3AEC88 /* TransferSize.swift */,
 			);
@@ -620,9 +629,11 @@
 				1EE10CA103938D903F1FD8F6 /* PhotoFilter.swift in Sources */,
 				4B2911E0EF36F685DA2B6559 /* RatingReader.swift in Sources */,
 				84084D98ADD22EFB79B3FDDD /* RemoteView.swift in Sources */,
+				EBF38332A6ED7C70CA85D919 /* SaveQueue.swift in Sources */,
 				E4B8CD75192851460ACBDA43 /* SettingsView.swift in Sources */,
 				97E40C6D61DD569C1BAFB675 /* SizePicker.swift in Sources */,
 				C49A10E500F76F07DAA4A467 /* Theme.swift in Sources */,
+				88D092C0F821E033AFD25128 /* TransferMeter.swift in Sources */,
 				63E802574106702B57832EC0 /* TransferQueue.swift in Sources */,
 				EA9AA9D5001232D56C6301DC /* TransferSize.swift in Sources */,
 				E9C55F8184841922BC4CC439 /* TransferView.swift in Sources */,
@@ -659,6 +670,7 @@
 				BFA4C13AEEA8664658B8CFF5 /* RatingReaderTests.swift in Sources */,
 				0AE19B6985BD8A6B3AF22954 /* ScanPipelineTests.swift in Sources */,
 				FA6F959DC9626FDB97BB4A28 /* ThumbnailHeaderTests.swift in Sources */,
+				6549674A6D93BA8540384E0C /* TransferPipelineTests.swift in Sources */,
 				18F8BBC3557D65E451C78C22 /* TransferQueueTests.swift in Sources */,
 				BA72F26CB4CD005FF4AC3026 /* TransferSizeTests.swift in Sources */,
 				52DFA93ACDE81F419FDC78E1 /* WiFiProfileTests.swift in Sources */,

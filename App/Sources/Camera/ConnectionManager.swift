@@ -483,6 +483,24 @@ final class ConnectionManager {
         }
     }
 
+    /// After a batch of downloads (a transfer, the speed test): the camera's resize setting back
+    /// as setup left it. A stop that cut a big request short leaves the connection out of step;
+    /// it's handed back for a reconnect.
+    func finishDownloads() async {
+        guard let s = session else { return }
+        guard await s.isUsable() else {
+            reportConnectionLost(CameraError(code: Int32(DS_ERR_IO), action: "Stopping mid-file"))
+            return
+        }
+        do {
+            try await s.endDownloads()
+        } catch let e as CameraError where e.isConnectionLost {
+            reportConnectionLost(e)
+        } catch {
+            Log.shared.verbose("Finishing downloads: \(error)")
+        }
+    }
+
     // MARK: App lifecycle
 
     /// Leaving the app keeps the camera for as long as iOS lets the app run in the background

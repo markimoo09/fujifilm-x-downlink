@@ -2,9 +2,10 @@ import Foundation
 import Observation
 import Photos
 
-/// Downloads files from the camera and saves them to Photos, one at a time.
+/// Downloads files from the camera and saves them to Photos, one at a time, in order. Each
+/// save overlaps the next download (see `SaveQueue`).
 /// Survives disconnects: if the link drops mid-file, it waits for the reconnect and
-/// carries on from the file it was on. Finished files are recorded so nothing is saved twice.
+/// carries on from where that file stopped. Finished files are recorded so nothing is saved twice.
 @MainActor
 @Observable
 final class TransferQueue {
@@ -141,6 +142,7 @@ final class TransferQueue {
                 }
             }
         }
+        await drainSaves()
 
         let done = doneCount, failed = failedCount
         if Task.isCancelled {
@@ -153,32 +155,127 @@ final class TransferQueue {
         Log.shared.info(lastSummary ?? "")
     }
 
+    // MARK: Pipeline: the next download starts while the last one is saved
+
+    /// Saves waiting or running; nil outside a run.
+    @ObservationIgnored private var saves: SaveQueue?
+    @ObservationIgnored private var meter = TransferMeter()
+    /// The file being downloaded, kept across attempts so a dropped connection carries on
+    /// where it stopped instead of starting over.
+    @ObservationIgnored private var partial: (index: Int, url: URL, resume: DownloadResume?)?
+
+    /// Downloads one file, then queues its save and returns, so the next download can start.
     private func transfer(index: Int, camera: String) async throws {
-        let item = entries[index].item
-        let obj = item.object
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + obj.filename)
-        defer { try? FileManager.default.removeItem(at: tmp) }
+        let obj = entries[index].item.object
+        let saves = startPipeline()
+        // One photo saving while this one downloads, no more: two temporary files at most.
+        let waitStart = Date()
+        await saves.wait(untilAtMost: 1)
+        meter.waitedForSaves(Date().timeIntervalSince(waitStart))
+        try Task.checkCancellation()
+
+        if partial?.index != index {
+            discardPartial()
+            partial = (index, FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + obj.filename), nil)
+        }
+        let tmp = partial!.url
 
         entries[index].state = .downloading(0)
         // Only JPEGs are ever asked for small; everything else is asked for as shot from the
         // start (libfuji would switch back to originals for them, but only after reading their info).
         let size = connection.transferSize.applied(to: obj.kind, cameraResizes: connection.cameraResizes)
-        try await connection.withSession { session in
-            try await session.download(handle: obj.handle, fullSize: size == .original, to: tmp) { got, total in
-                let p = total > 0 ? Double(got) / Double(total) : 0
-                Task { @MainActor [weak self] in
-                    guard let self, index < self.entries.count, case .downloading = self.entries[index].state else { return }
-                    self.entries[index].state = .downloading(p)
+        let stats = try await connection.withSession { session in
+            let strategy = DownloadStrategy.forTransfers
+            do {
+                return try await session.download(handle: obj.handle, fullSize: size == .original, strategy: strategy,
+                                                  batch: true, resume: partial?.resume, to: tmp) { got, total in
+                    let p = total > 0 ? Double(got) / Double(total) : 0
+                    Task { @MainActor [weak self] in
+                        guard let self, index < self.entries.count, case .downloading = self.entries[index].state else { return }
+                        self.entries[index].state = .downloading(p)
+                    }
                 }
+            } catch {
+                if let stats = (error as? CameraError)?.stats { _ = meter.downloaded(stats) }
+                if let e = error as? CameraError, e.isConnectionLost {
+                    if strategy.noteConnectionLost() {
+                        Log.shared.info("\(strategy) lost the connection mid-file; transfers use 1 MiB requests until Downlink restarts")
+                    }
+                    if let resume = Self.resumePoint(after: e.stats, of: obj, fullSize: size == .original) {
+                        partial?.resume = resume
+                    }
+                }
+                throw error
             }
         }
-        try Task.checkCancellation()
-
+        let gap = meter.downloaded(stats)
+        partial = nil // the save queue has it now
         entries[index].state = .saving
-        try await PhotoSaver.save(fileAt: tmp, filename: obj.filename, kind: obj.kind, captureDate: obj.captureDate)
+        saves.enqueue { [weak self] in
+            await self?.save(index: index, from: tmp, camera: camera, size: size, stats: stats, gap: gap)
+        }
+    }
+
+    /// Where to carry on after a download that broke off, or nil to start over. A smaller JPEG
+    /// is made afresh by the camera each time, so only originals are pieced together.
+    nonisolated static func resumePoint(after stats: DownloadStats?, of object: CameraObject, fullSize: Bool) -> DownloadResume? {
+        guard let stats, fullSize || object.kind != .jpeg else { return nil }
+        let have = UInt64(stats.startOffset) + UInt64(stats.received)
+        guard have > 0, have < UInt64(stats.size) else { return nil }
+        return DownloadResume(offset: UInt32(have), size: stats.size)
+    }
+
+    /// First file of a run: sets up the save queue. `drainSaves` winds it down.
+    private func startPipeline() -> SaveQueue {
+        if let saves { return saves }
+        let queue = SaveQueue()
+        saves = queue
+        meter = TransferMeter()
+        return queue
+    }
+
+    /// After the last file: waits for the saves still queued (a stop keeps what already came
+    /// across), puts the camera's resize setting back, and logs the run's speed.
+    private func drainSaves() async {
+        guard let queue = saves else { return }
+        await queue.finish()
+        saves = nil
+        discardPartial()
+        await connection.finishDownloads()
+        Log.shared.info(meter.runLine())
+    }
+
+    private func discardPartial() {
+        if let partial { try? FileManager.default.removeItem(at: partial.url) }
+        partial = nil
+    }
+
+    /// Saves a downloaded file to Photos and records it. Runs on the save queue, in order.
+    private func save(index: Int, from tmp: URL, camera: String, size: TransferSize, stats: DownloadStats, gap: TimeInterval) async {
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let obj = entries[index].item.object
+        let start = Date()
+        var attempts = 0
+        while true {
+            attempts += 1
+            do {
+                try await PhotoSaver.save(fileAt: tmp, filename: obj.filename, kind: obj.kind, captureDate: obj.captureDate)
+                break
+            } catch {
+                if attempts < 3 {
+                    Log.shared.error("\(obj.filename): \(error) — retrying")
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
+                entries[index].state = .failed((error as? LocalizedError)?.errorDescription ?? "\(error)")
+                return
+            }
+        }
         TransferLedger.shared.record(camera: camera, object: obj, size: size)
         library.markTransferred(obj.handle, size: size)
         entries[index].state = .done
+        meter.fileSaved(bytes: Int64(stats.size))
+        Log.shared.info(TransferMeter.fileLine(obj.filename, stats, save: Date().timeIntervalSince(start), gap: gap))
     }
 }
 
