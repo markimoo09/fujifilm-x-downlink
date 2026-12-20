@@ -254,27 +254,33 @@ final class AppLifecycleUITests: XCTestCase {
 
     // MARK: 6. Settings tab during a transfer
 
-    /// Mid-transfer, open Settings and tap the other connection method, then change your mind and
-    /// tap Bluetooth again. The transfer should carry on and save every photo. Each method change
-    /// disconnects; the photo in flight is cancelled, put back to "waiting" and silently skipped
-    /// (the run itself wasn't stopped), so the summary says fewer photos without saying why.
-    func testTogglingTheConnectionMethodMidTransferSkipsNoPhoto() throws {
+    /// Mid-transfer, Settings won't change how Downlink connects: a change disconnects, and the
+    /// transfer was left on "Reconnecting" for good. The method picker is greyed out with a note
+    /// saying why, tapping it changes nothing and the transfer carries on, and once the transfer
+    /// has stopped the picker is back.
+    func testTheConnectionMethodIsGreyedOutMidTransferAndBackAfterStop() throws {
         let app = launchApp()
         waitForLibrary(app)
         startTransferOfEverything(app)
-        waitUntilReached(app, 3)
+        let before = waitUntilReached(app, 3)
         tab(app, "Settings").tap()
-        tapOption(app, "Camera Wi-Fi menu (older cameras)")
+        let older = app.buttons["Camera Wi-Fi menu (older cameras)"]
+        XCTAssertTrue(older.waitForExistence(timeout: 10))
+        XCTAssertFalse(older.isEnabled, "the method picker can be used mid-transfer")
+        XCTAssertTrue(app.staticTexts["Stop the transfer to change how Downlink connects."].exists, "no note saying why")
+        tapOption(app, "Camera Wi-Fi menu (older cameras)") // greyed out: changes nothing
         sleep(1)
-        tapOption(app, "Bluetooth pairing (newer cameras)")
-        attachScreenshot(app, "method-toggled")
+        attachScreenshot(app, "method-greyed-out")
         tab(app, "Transfer").tap()
-
-        let summary = anySummary(app)
-        let finished = summary.waitForExistence(timeout: 400)
-        attachScreenshot(app, finished ? "method-finished" : "method-stuck")
-        XCTAssertTrue(finished, "the transfer never finished after the method was changed and changed back (\(runningTitle(app) ?? "no pill"))")
-        XCTAssertEqual(summary.label, "\(cardSize) saved to Photos.", "a photo was dropped by changing the connection method mid-transfer")
+        let after = waitUntilReached(app, before + 3, timeout: 60)
+        XCTAssertGreaterThan(after, before, "the transfer didn't carry on")
+        app.buttons["Stop transfer"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Stopped.'")).firstMatch.waitForExistence(timeout: 30),
+                      "the transfer didn't stop")
+        tab(app, "Settings").tap()
+        XCTAssertTrue(older.waitForExistence(timeout: 10))
+        XCTAssertTrue(older.isEnabled, "the method picker stayed greyed out after the transfer stopped")
+        attachScreenshot(app, "method-after-stop")
     }
 
     /// The connection log can be opened and shared while a transfer runs, and the transfer keeps
