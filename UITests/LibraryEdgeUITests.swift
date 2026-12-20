@@ -197,6 +197,8 @@ final class LibraryEdgeUITests: XCTestCase {
     /// A fresh camera (vcam holds the door after the previous test's app went away, as the camera
     /// does after a goodbye, until OK is pressed), the app, and the whole card listed.
     private func launchListed() -> XCUIApplication? {
+        // The previous test's app first, so it can't take the restarted camera.
+        XCUIApplication().terminate()
         handshake("restart-camera")
         let app = launchApp()
         guard app.buttons["Back"].waitForExistence(timeout: 90) else {
@@ -230,9 +232,10 @@ final class LibraryEdgeUITests: XCTestCase {
     private func handshake(_ name: String, timeout: TimeInterval = 60) {
         guard let dir = signalDir else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // The host acts on a request once per name: clear an earlier round so this one runs too.
         let done = dir.appendingPathComponent(name + ".done")
-        // The runner leaves the last .done in place: ask again only once it's gone.
         try? FileManager.default.removeItem(at: done)
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
         FileManager.default.createFile(atPath: dir.appendingPathComponent(name).path, contents: nil)
         let deadline = Date().addingTimeInterval(timeout)
         while !FileManager.default.fileExists(atPath: done.path) && Date() < deadline { usleep(200_000) }
