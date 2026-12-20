@@ -990,18 +990,28 @@ final class CameraLibrary {
         guard item.object.kind == .jpeg || item.object.kind == .heif, connection.session != nil else { return nil }
         // The listing may have been read again since the lightbox opened, under new handles.
         let object = items.first { $0.object.stableKey == key }?.object ?? item.object
-        do {
-            // You asked for this one: it goes between two files of a transfer. Its handle is
-            // checked first: after the card changed it can name another photo, whose picture
-            // would be filed here (and in the grid, and on disk) under this one's name.
-            try await camera(retries: 1, duringTransfer: true) { session in
-                guard try await session.objectInfo(handle: object.handle).isSameFile(as: object) else { throw CardChangedError() }
-                try await session.download(handle: object.handle, fullSize: false, to: file) { _, _ in }
+        var tries = 0
+        while true {
+            tries += 1
+            do {
+                // You asked for this one: it goes between two files of a transfer. Its handle is
+                // checked first: after the card changed it can name another photo, whose picture
+                // would be filed here (and in the grid, and on disk) under this one's name.
+                try await camera(retries: 1, duringTransfer: true) { session in
+                    guard try await session.objectInfo(handle: object.handle).isSameFile(as: object) else { throw CardChangedError() }
+                    try await session.download(handle: object.handle, fullSize: false, to: file) { _, _ in }
+                }
+                break
+            } catch let e as CameraError where e.isCancelled && tries < 5 && !Task.isCancelled {
+                // A transfer's Stop cancels whatever the camera is doing, this preview too, and
+                // the lightbox was left with the blurry thumbnail. Ask again once it's through.
+                try? FileManager.default.removeItem(at: file)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            } catch {
+                try? FileManager.default.removeItem(at: file)
+                if error is CardChangedError { cardChanged() }
+                return nil
             }
-        } catch {
-            try? FileManager.default.removeItem(at: file)
-            if error is CardChangedError { cardChanged() }
-            return nil
         }
         guard let image = UIImage(contentsOfFile: file.path) else { return nil }
         previews.setObject(image, forKey: key as NSString)
@@ -1133,6 +1143,10 @@ struct HeaderPolicy: Sendable {
     }
 }
 
+/// The camera refused to describe several photos it had just listed (see
+/// `CameraLibrary.retryAfterRefusals`).
+struct CameraRefusingError: Error {}
+
 /// A handle names another file than the one asked for: the card changed under the app.
 struct CardChangedError: LocalizedError {
     var errorDescription: String? { "Changed on the camera" }
@@ -1143,10 +1157,6 @@ struct CardChangedError: LocalizedError {
 /// cell. A new photo takes the X-M5 about 0.46 s, so 1 s comes to about a row of three.
 struct PublishBatcher {
     let size: Int
-/// The camera refused to describe several photos it had just listed (see
-/// `CameraLibrary.retryAfterRefusals`).
-struct CameraRefusingError: Error {}
-
     let maxWait: TimeInterval
     private(set) var waiting = 0
     private var last: Date
