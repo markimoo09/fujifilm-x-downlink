@@ -80,6 +80,15 @@ final class BluetoothLink: NSObject {
             default: return false
             }
         }
+
+        /// Bluetooth is off, or Downlink isn't allowed to use it: nothing to retry until that
+        /// changes, and it says when it does (`onPoweredOn`).
+        var waitsForBluetooth: Bool {
+            switch self {
+            case .off, .unauthorized: return true
+            default: return false
+            }
+        }
     }
 
     struct WiFiCredentials: Equatable {
@@ -171,6 +180,12 @@ final class BluetoothLink: NSObject {
     var onStage: ((String) -> Void)?
     /// What the person should be doing right now during pairing, or nil.
     var onPairingStep: ((String?) -> Void)?
+    /// What a wake is doing now, in words for the screen ("Looking for the camera over Bluetooth…").
+    var onStatus: ((String) -> Void)?
+    /// Bluetooth is on and usable (again).
+    var onPoweredOn: (() -> Void)?
+
+    var isPoweredOn: Bool { central.state == .poweredOn }
 
     /// Confirming on the iPhone and pressing OK on the camera takes people a while.
     private static let confirmTimeout: TimeInterval = 90
@@ -234,6 +249,7 @@ final class BluetoothLink: NSObject {
 
             let creds = try await readWiFiCredentials()
             let name = (try? await readString(UUIDs.deviceName)) ?? found.name ?? "Fujifilm camera"
+            try Task.checkCancellation()
             isReady = true
 
             let saved = SavedCamera(peripheralID: found.identifier, name: name, token: token, ssid: creds.ssid,
@@ -261,7 +277,7 @@ final class BluetoothLink: NSObject {
         }
         do {
             try await waitUntilPoweredOn()
-            if !isReady { try await openLink(to: saved) }
+            if !isReady { try await openLink(to: saved, wake: wake) }
 
             let ssid = (try? await readString(UUIDs.cameraName)) ?? saved.ssid ?? ""
             guard !ssid.isEmpty else { throw BTError.rejected("The camera didn't give its Wi-Fi name. Try again.") }
@@ -274,6 +290,7 @@ final class BluetoothLink: NSObject {
 
             // A wake whose loop was stopped mustn't switch the camera's Wi-Fi on after all.
             try Task.checkCancellation()
+            onStatus?("Asking the camera to turn on its Wi-Fi…")
             Log.shared.info("Asking the camera to turn on Wi-Fi…")
             notifications[UUIDs.apState] = nil
             try await launchWiFi()
@@ -346,6 +363,15 @@ final class BluetoothLink: NSObject {
         abandonWake(CancellationError())
     }
 
+    /// Stops a pairing in progress (Cancel on the pairing card). Everything it waits for,
+    /// Bluetooth powering on included, ends with `CancellationError`.
+    func cancelPairing() {
+        let waiting = stateWaiters
+        stateWaiters.removeAll()
+        waiting.forEach { $0.resume(throwing: CancellationError()) }
+        reset(hard: false, because: CancellationError())
+    }
+
     /// The camera may switch its Wi-Fi off after a session ends without saying so: ask
     /// for it again on the next wake instead of trusting the last report.
     func forgetAccessPointState() {
@@ -385,8 +411,9 @@ final class BluetoothLink: NSObject {
 
     // MARK: Link setup
 
-    private func openLink(to saved: SavedCamera) async throws {
+    private func openLink(to saved: SavedCamera, wake: Int) async throws {
         Log.shared.info("Connecting to \(saved.name) over Bluetooth…")
+        onStatus?("Connecting to the camera over Bluetooth…")
         // Fastest path: the peripheral iOS already knows.
         var connected = false
         if let known = central.retrievePeripherals(withIdentifiers: [saved.peripheralID]).first {
@@ -396,6 +423,9 @@ final class BluetoothLink: NSObject {
             } catch let e as BTError where e.isPermanent {
                 throw e
             } catch {
+                // Cancelled, or this wake was given up (it ran out of time): that's not a failed
+                // connect, and a scan now would carry on, and link up, for nobody.
+                if error is CancellationError || currentWake != wake { throw error }
                 Log.shared.info("Direct Bluetooth connect failed (\(error.localizedDescription)); scanning instead")
             }
         }
@@ -403,6 +433,7 @@ final class BluetoothLink: NSObject {
         // counts: matching by name would let any nearby device calling itself "X-M5"
         // receive the pairing token or hand us a Wi-Fi network to join.
         if !connected {
+            onStatus?("Looking for the camera over Bluetooth…")
             let (found, _) = try await scan(timeout: 20) { p, _ in p.identifier == saved.peripheralID }
             try await connect(found, timeout: 15)
         }
@@ -800,6 +831,7 @@ extension BluetoothLink: CBCentralManagerDelegate {
             case .poweredOn:
                 stateWaiters.removeAll()
                 waiters.forEach { $0.resume() }
+                onPoweredOn?()
             case .poweredOff, .unauthorized, .unsupported, .resetting:
                 // Every CBPeripheral is invalid after this; start from scratch next time.
                 let err: BTError = central.state == .unauthorized ? .unauthorized : central.state == .unsupported ? .unsupported : .off
