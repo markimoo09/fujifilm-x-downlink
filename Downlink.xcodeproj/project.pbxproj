@@ -76,6 +76,7 @@
 		D4F17CAB756CDE44455A5310 /* CREDITS.md in Resources */ = {isa = PBXBuildFile; fileRef = EAF0214BC62110CA0855BC9E /* CREDITS.md */; };
 		DD552E5FEB16CCD3AB40FCAE /* DownlinkApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B86DE20D8A8090BAC88869BE /* DownlinkApp.swift */; };
 		DDDFAE22B4DBBEB787E71166 /* WiFiProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6EFB0A8F759D4A1EEE5C5C2 /* WiFiProfile.swift */; };
+		E23D114BBABD70855575AE64 /* AppLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C63DF90BE3ACBAAB17B160 /* AppLifecycleTests.swift */; };
 		E4B8CD75192851460ACBDA43 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 340D330F7144F60B79D3BE92 /* SettingsView.swift */; };
 		E56F077F856813986BA762D1 /* enums.c in Sources */ = {isa = PBXBuildFile; fileRef = 8BA51BBF0B5CBA5C3ADC11BD /* enums.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		E7679B3A7E3AFBA0DAC15A9F /* ml.c in Sources */ = {isa = PBXBuildFile; fileRef = EE5B6089479C552E0C7522D7 /* ml.c */; settings = {COMPILER_FLAGS = "-w"; }; };
@@ -195,6 +196,7 @@
 		BDA5B754CF10D674C20F3A6E /* x-m5.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "x-m5.png"; sourceTree = "<group>"; };
 		BDBCDD894F5A75818E033FFD /* PersistentStores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersistentStores.swift; sourceTree = "<group>"; };
 		BFB8EC2FF1F40A26BF6C072E /* packet.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = packet.c; sourceTree = "<group>"; };
+		C0C63DF90BE3ACBAAB17B160 /* AppLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLifecycleTests.swift; sourceTree = "<group>"; };
 		C2B57E9CB72F01A78F6A9E49 /* Lightbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lightbox.swift; sourceTree = "<group>"; };
 		C624C9C0C466401D11561FBD /* libpict.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libpict.h; sourceTree = "<group>"; };
 		C77C9107AC96E9ED67F3927C /* data.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = data.c; sourceTree = "<group>"; };
@@ -318,6 +320,7 @@
 		78D6F994A17F99EAD632ACD5 /* Tests */ = {
 			isa = PBXGroup;
 			children = (
+				C0C63DF90BE3ACBAAB17B160 /* AppLifecycleTests.swift */,
 				396DB1F507F8A6CEE607EFB0 /* BluetoothProtocolTests.swift */,
 				DFD4105E2F0C940D9F66095D /* ConnectionLifecycleTests.swift */,
 				8FD9F1C7C286E59237D74319 /* DownloadStrategyTests.swift */,
@@ -684,6 +687,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E23D114BBABD70855575AE64 /* AppLifecycleTests.swift in Sources */,
 				B7205E39BFCCCD8539B85524 /* BluetoothProtocolTests.swift in Sources */,
 				31F75B8BC54E863151C623A7 /* ConnectionLifecycleTests.swift in Sources */,
 				16DEA57944DF8D3FF741CCC6 /* DownloadStrategyTests.swift in Sources */,
