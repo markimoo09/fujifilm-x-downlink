@@ -702,7 +702,10 @@ struct TransferDock: View {
     }
 
     private func transferButton(_ count: Int) -> some View {
-        Button { queue.start(library.toTransfer) } label: {
+        Button {
+            let picked = library.toTransfer
+            if picked.contains(where: \.alreadyTransferred) { confirmingResend = true } else { queue.start(picked) }
+        } label: {
             HStack(spacing: 7) {
                 Image(systemName: "arrow.down")
                     .font(.system(size: 13, weight: .bold))
@@ -714,6 +717,36 @@ struct TransferDock: View {
         .disabled(!connection.phase.isConnected)
         .animation(.snappy, value: count)
         .accessibilityLabel("Transfer \(count) to Photos")
+        .confirmationDialog(resendTitle, isPresented: $confirmingResend, titleVisibility: .visible) {
+            resendChoices
+        } message: {
+            Text("Sending a photo again adds a second copy to Photos.")
+        }
+    }
+
+    /// Some of the picked photos are already on this iPhone (picked one by one, or Select all
+    /// when every photo already was): say so before making duplicates in Photos.
+    private var resendTitle: String {
+        let picked = library.toTransfer
+        let here = picked.filter(\.alreadyTransferred).count
+        if here == picked.count { return here == 1 ? "This photo is already on this iPhone" : "These \(here) photos are already on this iPhone" }
+        return "\(here) of these \(picked.count) photos are already on this iPhone"
+    }
+
+    @ViewBuilder private var resendChoices: some View {
+        let picked = library.toTransfer
+        let fresh = picked.filter { !$0.alreadyTransferred }
+        if fresh.isEmpty {
+            Button("Send Again") { queue.start(picked) }
+        } else {
+            Button(fresh.count == 1 ? "Send Only the New One" : "Send Only the \(fresh.count) New Ones") {
+                // The ones left out leave the selection, so they don't come up again.
+                library.deselect(picked.filter(\.alreadyTransferred))
+                queue.start(fresh)
+            }
+            Button("Send All \(picked.count)") { queue.start(picked) }
+        }
+        Button("Cancel", role: .cancel) {}
     }
 
     private var running: some View {
