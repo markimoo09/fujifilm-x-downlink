@@ -1,15 +1,19 @@
 import Foundation
 
 /// Errors coming back from the camera library.
-struct CameraError: Error, CustomStringConvertible {
+///
+/// `description` is for the log ("Download: connection lost"); `errorDescription` is a sentence
+/// for the screen, which may add advice after it.
+struct CameraError: LocalizedError, CustomStringConvertible {
     let code: Int32
     let action: String
     /// For a failed download: how far it got.
     var stats: DownloadStats? = nil
 
-    /// The link is gone (Wi-Fi dropped, camera slept, socket closed). Worth reconnecting.
+    /// The link is gone (Wi-Fi dropped, camera slept, socket closed, or the camera stopped
+    /// answering, which leaves the conversation out of step). Worth reconnecting.
     var isConnectionLost: Bool {
-        code == Int32(DS_ERR_IO) || code == Int32(DS_ERR_CONNECT) || code == Int32(DS_ERR_NO_SESSION) || code == -10 /* PTP_COMMAND_IGNORED */ || code == -11 /* PTP_CLOSED */
+        [DS_ERR_IO, DS_ERR_CONNECT, DS_ERR_NO_SESSION, DS_ERR_IGNORED, DS_ERR_CLOSED].contains { code == Int32($0) }
     }
 
     var isCancelled: Bool { code == Int32(DS_ERR_CANCELLED) }
@@ -18,9 +22,23 @@ struct CameraError: Error, CustomStringConvertible {
         switch code {
         case Int32(DS_ERR_CONNECT): return "\(action): couldn't reach the camera"
         case Int32(DS_ERR_IO): return "\(action): connection lost"
+        case Int32(DS_ERR_IGNORED): return "\(action): no answer from the camera"
+        case Int32(DS_ERR_CLOSED): return "\(action): closed by the camera"
         case Int32(DS_ERR_CANCELLED): return "\(action): cancelled"
         case Int32(DS_ERR_CHECK_CODE): return "\(action): camera refused the request"
         default: return "\(action): error \(code)"
+        }
+    }
+
+    var errorDescription: String? {
+        switch code {
+        case Int32(DS_ERR_CONNECT): return "Couldn't reach the camera."
+        case Int32(DS_ERR_IO), Int32(DS_ERR_NO_SESSION): return "Lost the connection to the camera."
+        case Int32(DS_ERR_IGNORED): return "The camera stopped answering."
+        case Int32(DS_ERR_CLOSED): return "The camera closed the connection."
+        case Int32(DS_ERR_CANCELLED): return "Stopped."
+        case Int32(DS_ERR_CHECK_CODE): return "The camera refused the request."
+        default: return "The camera reported an error (\(code))."
         }
     }
 }
@@ -83,24 +101,50 @@ final class CameraSession: @unchecked Sendable {
 
     /// Connects and runs the full camera handshake. Blocks until the camera accepts
     /// (newer bodies may ask you to press OK on the camera the first time).
+    ///
+    /// Cancelling the calling task stops it, even while the camera waits for OK, and then it
+    /// throws `CancellationError`: a cancelled open never hands back a session (one that got in
+    /// just as it was cancelled is closed properly first). It has its own cancel, so the stop
+    /// for a live session's work (`requestCancel`) neither ends it nor, cleared, undoes its cancel.
     static func open(ip: String, port: Int32 = 55740, mode: Mode, clientName: String) async throws -> CameraSession {
+        try Task.checkCancellation()
         let queue = DispatchQueue(label: "downlink.camera", qos: .userInitiated)
-        return try await withCheckedThrowingContinuation { cont in
-            queue.async {
-                ds_set_cancel(0)
-                var rc: Int32 = 0
-                let m = mode == .xapp ? Int32(DS_MODE_XAPP) : Int32(DS_MODE_LEGACY_WIFI)
-                guard let raw = ds_open(ip, port, m, clientName, &rc) else {
-                    cont.resume(throwing: CameraError(code: rc, action: "Connect"))
-                    return
+        let cancel = OpenCancel()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                queue.async {
+                    var rc: Int32 = 0
+                    let m = mode == .xapp ? Int32(DS_MODE_XAPP) : Int32(DS_MODE_LEGACY_WIFI)
+                    guard let raw = ds_open_cancellable(ip, port, m, clientName, cancel.pointer, &rc) else {
+                        cont.resume(throwing: cancel.isRequested ? CancellationError() : CameraError(code: rc, action: "Connect"))
+                        return
+                    }
+                    if cancel.isRequested {
+                        // In just as it was cancelled: say goodbye, so the camera isn't left holding it.
+                        Log.shared.info("Connected just as connecting was cancelled; closing that connection")
+                        ds_close(raw, 1)
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    PTPDate.reportsUTC = mode == .xapp
+                    cont.resume(returning: CameraSession(raw: raw, queue: queue))
                 }
-                PTPDate.reportsUTC = mode == .xapp
-                cont.resume(returning: CameraSession(raw: raw, queue: queue))
             }
+        } onCancel: {
+            cancel.request()
         }
     }
 
+    /// One open's own cancel (ds_open_cancel), kept alive by the open that uses it.
+    private final class OpenCancel: @unchecked Sendable {
+        let pointer = ds_open_cancel_new()
+        deinit { ds_open_cancel_free(pointer) }
+        func request() { ds_open_cancel_request(pointer) }
+        var isRequested: Bool { ds_open_cancel_requested(pointer) != 0 }
+    }
+
     /// Stop whatever the camera queue is doing at its next checkpoint (downloads check often).
+    /// Opens don't listen to this; they stop when their task is cancelled.
     static func requestCancel() { ds_set_cancel(1) }
     static func clearCancel() { ds_set_cancel(0) }
 

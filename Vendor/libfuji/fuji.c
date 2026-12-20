@@ -551,6 +551,8 @@ int fuji_setup(struct PtpRuntime *r, const char *client_name) {
 	if (fuji->camera_state == FUJI_WAIT_FOR_ACCESS || fuji->camera_state == -1) {
 		app_print(r, "Press OK to allow access.");
 		while (fuji->camera_state == FUJI_WAIT_FOR_ACCESS  || fuji->camera_state == -1) {
+			// Downlink: the wait for OK has no end of its own; let the app cancel it.
+			if (app_check_thread_cancel(r)) return PTP_CANCELLED;
 			rc = fuji_get_events(r);
 			if (rc) return rc;
 			usleep(100 * 1000);

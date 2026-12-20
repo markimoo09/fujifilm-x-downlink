@@ -36,6 +36,12 @@ the wire are bounds-checked before use. Patched spots are marked `// Downlink:` 
 - `libfuji/fuji_data.c`: `fuji_register_device_info` checks every read against the payload and
   entry length and returns an error instead of aborting on malformed data.
 
+## Local patches (behaviour)
+
+- `libfuji/fuji.c`: `fuji_setup`'s wait for "Press OK to allow access" checks
+  `app_check_thread_cancel` on every turn and returns `PTP_CANCELLED`. Upstream it loops until
+  OK is pressed, so an attempt the app gave up on kept holding the camera's only connection.
+
 ## Local additions
 
 - The app downloads files with its own variant of libfuji's `fuji_download_file_ex`, in

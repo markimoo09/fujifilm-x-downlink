@@ -2,7 +2,8 @@
 //
 // Every function here is blocking and must be called from ONE thread at a time
 // (CameraSession runs them all on its own serial queue). The only exceptions are
-// ds_set_cancel() and ds_install_callbacks(), which are safe from any thread.
+// ds_set_cancel(), the ds_open_cancel_* functions and ds_install_callbacks(), which are
+// safe from any thread.
 
 #ifndef DS_BRIDGE_H
 #define DS_BRIDGE_H
@@ -29,6 +30,8 @@ enum {
     DS_ERR_UNSUPPORTED = -7,
     DS_ERR_CHECK_CODE = -8,   // camera answered, but with a non-OK PTP response
     DS_ERR_CANCELLED = -9,
+    DS_ERR_IGNORED = -10,     // the camera didn't answer in time (libpict's PTP_COMMAND_IGNORED)
+    DS_ERR_CLOSED = -11,      // the camera closed the connection or said goodbye (PTP_CLOSED)
     DS_ERR_CONNECT = -100,    // TCP connection to the camera failed
     DS_ERR_NO_SESSION = -101,
 };
@@ -46,7 +49,8 @@ typedef void (*ds_log_fn)(int level, const char *message);
 /// Install the log sink. Safe to call any time.
 void ds_install_callbacks(ds_log_fn log);
 
-/// Ask any running blocking operation to stop at its next checkpoint.
+/// Ask any running blocking operation to stop at its next checkpoint. An open made with
+/// ds_open_cancellable doesn't listen to this; it has its own ds_open_cancel.
 void ds_set_cancel(int cancel);
 
 typedef struct ds_session ds_session;
@@ -54,6 +58,21 @@ typedef struct ds_session ds_session;
 /// Connect to the camera's command port and run the full libfuji setup.
 /// On failure returns NULL and writes an error code to *out_rc.
 ds_session *ds_open(const char *ip, int port, int mode, const char *client_name, int *out_rc);
+
+/// Stops one open early. An open can wait minutes for OK to be pressed on the camera, and the
+/// person may cancel, or the app start another open, meanwhile. Make one per open.
+typedef struct ds_open_cancel ds_open_cancel;
+ds_open_cancel *ds_open_cancel_new(void);
+/// Safe from any thread. The open stops at its next checkpoint with DS_ERR_CANCELLED.
+void ds_open_cancel_request(ds_open_cancel *cancel);
+int ds_open_cancel_requested(ds_open_cancel *cancel);
+void ds_open_cancel_free(ds_open_cancel *cancel);
+
+/// ds_open that stops when `cancel` is requested, and only then: ds_set_cancel, meant for the
+/// work of a live session, doesn't reach it. A cancelled open that got far enough to open a
+/// session on the camera closes it properly (the camera's goodbye) before returning.
+ds_session *ds_open_cancellable(const char *ip, int port, int mode, const char *client_name,
+                                ds_open_cancel *cancel, int *out_rc);
 
 /// Disconnect. graceful=1 closes the PTP session and sends Fuji's goodbye packet.
 void ds_close(ds_session *s, int graceful);

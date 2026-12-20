@@ -64,6 +64,12 @@ static void drop_after_panic(struct PtpRuntime *r) {
 
 static _Atomic(ds_log_fn) g_log = NULL;
 static atomic_int g_cancel = 0;
+
+struct ds_open_cancel { atomic_int requested; };
+// The cancel of the open running on this thread, if it has one. An open answers to its own
+// cancel only: a stop meant for the last session's download mustn't end it, and clearing that
+// stop mustn't undo the cancel of an open the app has given up on.
+static _Thread_local ds_open_cancel *tl_open_cancel = NULL;
 // libfuji reports the camera name through a global hook, not per session.
 // The app only ever has one live session, so the hook writes here.
 static ds_session *_Atomic g_current = NULL;
@@ -156,7 +162,19 @@ void app_send_cam_name(struct PtpRuntime *r, const char *name) {
 
 void app_update_storage_info(struct PtpRuntime *r) { (void)r; }
 void app_report_download_speed(struct PtpRuntime *r, long time, size_t size) { (void)r; (void)time; (void)size; }
-int app_check_thread_cancel(struct PtpRuntime *r) { (void)r; return atomic_load(&g_cancel); }
+// An open made with its own cancel, and that cancel requested. (ds_open without one keeps
+// libfuji's own checkpoints on the global flag and nothing more.)
+static int open_cancelled(void) {
+    ds_open_cancel *open = tl_open_cancel;
+    return open != NULL && atomic_load(&open->requested);
+}
+
+static int cancel_requested(void) {
+    ds_open_cancel *open = tl_open_cancel;
+    if (open != NULL) return atomic_load(&open->requested);
+    return atomic_load(&g_cancel);
+}
+int app_check_thread_cancel(struct PtpRuntime *r) { (void)r; return cancel_requested(); }
 int plat_update_object_info(struct PtpRuntime *r, int handle, const struct PtpObjectInfo *oi) { (void)r; (void)handle; (void)oi; return 0; }
 int app_ptp_download_file(struct PtpRuntime *r, struct PtpObjectInfo *oi, int object_id, unsigned int max_chunk_size, int index) {
     (void)r; (void)oi; (void)object_id; (void)max_chunk_size; (void)index;
@@ -164,7 +182,12 @@ int app_ptp_download_file(struct PtpRuntime *r, struct PtpObjectInfo *oi, int ob
 }
 // Only used by the camera's "send selected images" mode, which this app doesn't drive.
 int app_queue_file_for_download(struct PtpRuntime *r, int object_id) { (void)r; (void)object_id; return 0; }
-int fuji_discovery_check_cancel(struct PtpRuntime *r) { (void)r; return atomic_load(&g_cancel); }
+int fuji_discovery_check_cancel(struct PtpRuntime *r) { (void)r; return cancel_requested(); }
+
+ds_open_cancel *ds_open_cancel_new(void) { return calloc(1, sizeof(ds_open_cancel)); }
+void ds_open_cancel_request(ds_open_cancel *cancel) { if (cancel != NULL) atomic_store(&cancel->requested, 1); }
+int ds_open_cancel_requested(ds_open_cancel *cancel) { return cancel != NULL && atomic_load(&cancel->requested); }
+void ds_open_cancel_free(ds_open_cancel *cancel) { free(cancel); }
 
 // ---- Session ------------------------------------------------------------------
 
@@ -183,18 +206,29 @@ static ds_session *open_impl(const char *ip, int port, int mode, const char *cli
 
     emitf(DS_LOG_INFO, "Connecting to camera at %s…", ip);
     rc = ptpip_connect(r, r->priv->ip_address, port, 1);
+    if (rc == 0 && open_cancelled()) rc = PTP_CANCELLED;
     if (rc) {
-        emitf(DS_LOG_ERROR, "Couldn't reach the camera at %s:%d", ip, port);
+        if (rc == PTP_CANCELLED) emitf(DS_LOG_VERBOSE, "Connecting cancelled");
+        else emitf(DS_LOG_ERROR, "Couldn't reach the camera at %s:%d", ip, port);
+        ptpip_device_close(r);
         fuji_ptp_close(r);
         free(s);
         atomic_store(&g_current, NULL);
-        *out_rc = DS_ERR_CONNECT;
+        *out_rc = rc == PTP_CANCELLED ? DS_ERR_CANCELLED : DS_ERR_CONNECT;
         return NULL;
     }
 
     rc = fuji_setup(r, client_name);
     if (rc) {
-        emitf(DS_LOG_ERROR, "Camera setup failed (%d)", rc);
+        if (rc == PTP_CANCELLED) {
+            // Cancelled mid-setup, most likely while the camera waited for OK. The session may
+            // already be open on the camera: close it and say goodbye, as ds_close does, so the
+            // camera doesn't hold on to it and refuse the next connection.
+            emitf(DS_LOG_VERBOSE, "Connecting cancelled during camera setup");
+            ptp_report_error(r, "Connecting cancelled", 0);
+        } else {
+            emitf(DS_LOG_ERROR, "Camera setup failed (%d)", rc);
+        }
         ptpip_device_close(r);
         fuji_ptp_close(r);
         free(s);
@@ -208,9 +242,20 @@ static ds_session *open_impl(const char *ip, int port, int mode, const char *cli
 }
 
 ds_session *ds_open(const char *ip, int port, int mode, const char *client_name, int *out_rc) {
+    return ds_open_cancellable(ip, port, mode, client_name, NULL, out_rc);
+}
+
+ds_session *ds_open_cancellable(const char *ip, int port, int mode, const char *client_name,
+                                ds_open_cancel *cancel, int *out_rc) {
+    if (ds_open_cancel_requested(cancel)) { *out_rc = DS_ERR_CANCELLED; return NULL; }
+    // The open runs on this thread from start to end, so its checkpoints find its cancel here.
+    // GCD reuses threads, so it's set back on every way out.
+    ds_open_cancel *prev_cancel = tl_open_cancel;
+    tl_open_cancel = cancel;
     jmp_buf jb; jmp_buf *prev = tl_recover;
     if (setjmp(jb)) {
         tl_recover = prev;
+        tl_open_cancel = prev_cancel;
         // Leak the half-built session rather than free state libpict may still hold,
         // but close its sockets so the camera sees us go.
         ds_session *half = atomic_exchange(&g_current, NULL);
@@ -221,6 +266,7 @@ ds_session *ds_open(const char *ip, int port, int mode, const char *client_name,
     tl_recover = &jb;
     ds_session *s = open_impl(ip, port, mode, client_name, out_rc);
     tl_recover = prev;
+    tl_open_cancel = prev_cancel;
     return s;
 }
 
