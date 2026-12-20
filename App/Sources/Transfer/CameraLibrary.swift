@@ -305,6 +305,8 @@ final class CameraLibrary {
             RatingCache.shared.flush()
             await prefetchThumbnails()
         } catch is CancellationError {
+        } catch is ConnectionManager.NotConnected {
+            // Nothing is connecting: the connection says why, and the scan runs again once it's back.
         } catch is CameraRefusingError {
             retryAfterRefusals()
         } catch {
@@ -788,7 +790,7 @@ final class CameraLibrary {
                 connection.reportConnectionLost(e)
                 wanted.append(item)
                 return
-            } catch is CancellationError {
+            } catch is CancellationError, is ConnectionManager.NotConnected {
                 wanted.append(item)
                 return
             } catch is CameraRefusingError {

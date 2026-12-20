@@ -57,6 +57,8 @@ final class TransferQueue {
     private var task: Task<Void, Never>?
     /// This run as it's kept on disk, updated as photos are saved.
     @ObservationIgnored private var record: UnfinishedRun?
+    /// Asks for permission to add to Photos (tests answer for it).
+    @ObservationIgnored var photosAccess: () async -> Bool = { await PhotoSaver.requestAccess() }
 
     init(connection: ConnectionManager, library: CameraLibrary, runStore: UnfinishedRunStore = .shared) {
         self.connection = connection
@@ -233,7 +235,7 @@ final class TransferQueue {
             library.releaseSinceLastTransfer()
             statusText = ""
         }
-        guard await PhotoSaver.requestAccess() else {
+        guard await photosAccess() else {
             summary = Summary(run: runID, outcome: .noPermission,
                               text: "Downlink needs permission to add photos. Turn it on in Settings → Downlink → Photos.")
             entries.removeAll()
@@ -248,6 +250,10 @@ final class TransferQueue {
         // suspends the app). The run ends as stopped. It used to put the photo back and move
         // on, so every photo after it was skipped too and the card read "0 saved to Photos."
         var interrupted = false
+        // Nothing is connecting any more: the app gave up, the camera has to be paired, or a
+        // change in Settings stopped it. Each photo used to be tried three times and failed,
+        // and the card read "0 saved to Photos, 117 failed."
+        var notConnected = false
         for index in entries.indices {
             if Task.isCancelled || interrupted || pausedReason != nil { break }
             switch entries[index].state {
@@ -279,6 +285,12 @@ final class TransferQueue {
                     entries[index].state = .waiting
                     interrupted = !Task.isCancelled
                     break
+                } catch let e as ConnectionManager.NotConnected {
+                    Log.shared.info("No camera to carry on with (\(e.reason)); stopping the transfer")
+                    entries[index].state = .waiting
+                    interrupted = true
+                    notConnected = true
+                    break
                 } catch {
                     if attempts < 3 {
                         Log.shared.error("\(item.object.filename): \(error) — retrying")
@@ -290,7 +302,7 @@ final class TransferQueue {
                     break
                 }
             }
-            if interrupted { Log.shared.info("The camera session closed under the transfer; stopping") }
+            if interrupted, !notConnected { Log.shared.info("The camera session closed under the transfer; stopping") }
         }
         await drainSaves()
         if let reason = pausedReason, !Task.isCancelled, entries.contains(where: { $0.state == .waiting }) {
@@ -301,29 +313,32 @@ final class TransferQueue {
             return
         }
         pausedReason = nil
-        finish(camera: camera, stopped: Task.isCancelled || interrupted)
+        finish(camera: camera, stopped: Task.isCancelled || interrupted,
+               why: notConnected && !Task.isCancelled ? "the camera isn't connected" : nil)
     }
 
     /// The run is over: the card, and what's kept on disk. A finished run is forgotten; a
     /// stopped one stays until its card is closed (see `summaryClosed`).
-    private func finish(camera: String, stopped: Bool) {
+    private func finish(camera: String, stopped: Bool, why: String? = nil) {
         keepFailuresListed(camera: camera)
         let gone = entries.filter { $0.state == .failed(Self.goneFromCamera) }.count
         let notSent = entries.filter { $0.state == .waiting }.count
-        let text = Self.summaryText(done: doneCount, failed: failedCount - gone, gone: gone, notSent: notSent, stopped: stopped)
+        let text = Self.summaryText(done: doneCount, failed: failedCount - gone, gone: gone, notSent: notSent, stopped: stopped, why: why)
         let outcome: Summary.Outcome = stopped ? .stopped : failedCount - gone > 0 ? .finishedWithFailures : .finished
         summary = Summary(run: runID, outcome: outcome, text: text)
         if !stopped { forgetRecord() }
         Log.shared.info(text)
     }
 
-    /// "Stopped. 5 saved to Photos, 1 failed, 20 not sent." and the like.
-    nonisolated static func summaryText(done: Int, failed: Int, gone: Int = 0, notSent: Int, stopped: Bool) -> String {
+    /// "Stopped. 5 saved to Photos, 1 failed, 20 not sent." and the like; with `why`, "Stopped:
+    /// the camera isn't connected. 5 saved to Photos, 20 not sent."
+    nonisolated static func summaryText(done: Int, failed: Int, gone: Int = 0, notSent: Int, stopped: Bool, why: String? = nil) -> String {
         var parts = ["\(done) saved to Photos"]
         if failed > 0 { parts.append("\(failed) failed") }
         if gone > 0 { parts.append("\(gone) no longer on the camera") }
         if stopped && notSent > 0 { parts.append("\(notSent) not sent") }
-        var text = (stopped ? "Stopped. " : "") + parts.joined(separator: ", ") + "."
+        let opening = stopped ? (why.map { "Stopped: \($0). " } ?? "Stopped. ") : ""
+        var text = opening + parts.joined(separator: ", ") + "."
         if !stopped && failed > 0 { text += " Tap Transfer again to retry them." }
         return text
     }

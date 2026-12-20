@@ -280,6 +280,31 @@ final class TransferFixTests: XCTestCase {
         XCTAssertFalse(queue.isRunning)
     }
 
+    // MARK: No camera coming (NotConnected)
+
+    /// Nothing is connecting any more (here no camera is paired, as after Forget this camera):
+    /// the run stops at once, keeping the photos still to send, instead of trying each one three
+    /// times and failing it ("0 saved to Photos, 3 failed").
+    func testARunWithNoCameraComingStopsAndSaysSo() async throws {
+        try XCTSkipIf(SavedCameraStore.load() != nil, "this simulator has a paired camera")
+        let connection = ConnectionManager()
+        connection.cameraIP = ConnectionManager.defaultCameraIP
+        connection.method = .bluetooth
+        let store = runStore()
+        defer { store.remove() }
+        let queue = TransferQueue(connection: connection, library: CameraLibrary(connection: connection), runStore: store)
+        queue.photosAccess = { true }
+        let photos = (1...3).map { photo($0, taken: Date().addingTimeInterval(Double(-$0) * 60)) }
+        queue.start(photos.map { CameraItem(object: $0) })
+        let deadline = Date().addingTimeInterval(10)
+        while queue.isRunning, Date() < deadline { try await Task.sleep(nanoseconds: 100_000_000) }
+        XCTAssertFalse(queue.isRunning, "the run waited for a camera that isn't coming")
+        XCTAssertEqual(queue.summary?.outcome, .stopped)
+        XCTAssertEqual(queue.summary?.text, "Stopped: the camera isn't connected. 0 saved to Photos, 3 not sent.")
+        XCTAssertEqual(queue.failedCount, 0, "photos failed for want of a camera")
+        XCTAssertEqual(store.load()?.unsent.count, 3, "the run is kept as unfinished")
+    }
+
     // MARK: Which way the camera lists (L8)
 
     /// The camera won't describe the first two entries (vcam doesn't): the order still comes
