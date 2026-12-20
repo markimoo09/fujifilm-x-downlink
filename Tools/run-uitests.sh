@@ -11,7 +11,8 @@
 #   KEEP_VCAM=1          leave the camera running afterwards
 #   KEEP_SIM=1           leave the simulator booted afterwards (it's shut down by default:
 #                        idle simulators keep the Mac busy)
-# Builds run at low priority on 4 cores without parallel test clones, so the Mac stays usable.
+# Builds run at low priority on 4 cores without parallel test clones, so the Mac stays usable, and
+# a failure doesn't start a sysdiagnose (which held runs up for ten minutes).
 # Handshakes a test can ask for: restart-camera, stop-camera, start-camera, slow-link, fast-link.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,7 +41,8 @@ sleep 2
         host-*) if [ -n "$HOST_HOOKS" ] && [ -x "$HOST_HOOKS/$step" ]; then echo "[host] $step"; "$HOST_HOOKS/$step" "$NAME" || true; else echo "[host] no hook for $step"; fi ;;
         *) echo "[host] unknown handshake $step" ;;
       esac
-      touch "$SIG/$step.done"
+      # Ready for the same step again: the test deletes the old .done before asking.
+      rm -f "$SIG/$step"; touch "$SIG/$step.done"
     done
     sleep 0.3
   done ) &
@@ -62,5 +64,5 @@ if [ $# -gt 0 ]; then ONLY=""; for t in "$@"; do ONLY="$ONLY -only-testing:$t"; 
 
 TEST_RUNNER_DOWNLINK_VCAM=1 TEST_RUNNER_DOWNLINK_SIGNAL_DIR="$SIG" TEST_RUNNER_DOWNLINK_CAMERA_ADDRESS="$ADDRESS" \
 nice -n 15 xcodebuild -project "$ROOT/Downlink.xcodeproj" -scheme Downlink -destination "id=$UDID" ${DERIVED_DATA:+-derivedDataPath "$DERIVED_DATA"} \
-  -jobs 4 -parallel-testing-enabled NO $ONLY test CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "Test Case|error|XCTAssert|\[host\]|TEST (SUCCEEDED|FAILED)"
+  -jobs 4 -parallel-testing-enabled NO -collect-test-diagnostics never $ONLY test CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "Test Case|error|XCTAssert|\[host\]|TEST (SUCCEEDED|FAILED)"
 echo "Signals and screenshots: $SIG"

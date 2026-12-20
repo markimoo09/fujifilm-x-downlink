@@ -32,8 +32,10 @@ final class TransferFlowUITests: XCTestCase {
     private func handshake(_ name: String, timeout: TimeInterval = 60) {
         guard let dir = signalDir else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: dir.appendingPathComponent(name).path, contents: nil)
         let done = dir.appendingPathComponent(name + ".done")
+        // A step can be asked for more than once in a run: clear the last answer first.
+        try? FileManager.default.removeItem(at: done)
+        FileManager.default.createFile(atPath: dir.appendingPathComponent(name).path, contents: nil)
         let deadline = Date().addingTimeInterval(timeout)
         while !FileManager.default.fileExists(atPath: done.path) && Date() < deadline { usleep(200_000) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "host never finished \(name)")

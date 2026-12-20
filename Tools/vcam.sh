@@ -19,7 +19,12 @@ MODE="${2:-xapp}"
 NAME="${VCAM_NAME:-downlink-vcam}"
 PORT="${VCAM_PORT:-55740}"
 if [ -z "$VCAM_IMAGE" ]; then
-  if docker image inspect vcam-fuji-xm5 >/dev/null 2>&1; then VCAM_IMAGE=vcam-fuji-xm5; else VCAM_IMAGE=vcam-fuji; fi
+  # Asked twice: under load one inspect can time out, and silently falling back gave an X-T5.
+  if docker image inspect vcam-fuji-xm5 >/dev/null 2>&1 || { sleep 2; docker image inspect vcam-fuji-xm5 >/dev/null 2>&1; }; then
+    VCAM_IMAGE=vcam-fuji-xm5
+  else
+    VCAM_IMAGE=vcam-fuji; echo "vcam-fuji-xm5 not found; using vcam-fuji (an X-T5)" >&2
+  fi
 fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 if [ "$MODE" = "legacy" ]; then ARGS="fuji_x_t4 tcp"; else ARGS="fuji_x_t5 tcp --ble-handover"; fi
