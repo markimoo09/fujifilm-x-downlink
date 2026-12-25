@@ -121,6 +121,28 @@ final class PhotoFilterTests: XCTestCase {
     }
 
     /// The X-M5 lists DSCF0715 as 20261212T013300; its EXIF says 09:33:00 at +08:00.
+    /// Dates are parsed by hand for speed; they come out as DateFormatter read them.
+    func testPTPDateMatchesDateFormatter() {
+        for utc in [true, false] {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = utc ? TimeZone(identifier: "UTC")! : .current
+            f.dateFormat = "yyyyMMdd'T'HHmmss"
+            // Every 9 days and a bit from 1999 to 2049: month ends, leap days, all hours.
+            for step in 0..<2000 {
+                let text = f.string(from: Date(timeIntervalSince1970: 920_000_000 + Double(step) * 789_123))
+                XCTAssertEqual(PTPDate.parse(text, utc: utc), f.date(from: text), text)
+            }
+            for text in ["20240229T000000", "20000229T235959", "20261231T235959"] {
+                XCTAssertEqual(PTPDate.parse(text, utc: utc), f.date(from: text), text)
+            }
+        }
+        for bad in ["", "20261212", "20261212T0133", "20260229T000000", "19000229T000000", "20261301T000000",
+                    "20261200T000000", "00000000T000000", "20261212T240000", "20261212 013300", "2026-12-12T0133"] {
+            XCTAssertNil(PTPDate.parse(bad, utc: true), bad)
+        }
+    }
+
     func testPTPDateUTC() {
         let d = PTPDate.parse("20261212T013300", utc: true)
         var cal = Calendar(identifier: .gregorian)

@@ -166,4 +166,65 @@ final class ScanPipelineTests: XCTestCase {
         let sameTime = jpeg("DSCF0791.JPG", date: "20261212T095100")
         XCTAssertTrue(CameraLibrary.listsNewestFirst(first: sameTime, last: newest), "same second: file number decides")
     }
+
+    // MARK: The list on screen
+
+    /// The list on screen is kept between changes; everything it depends on still changes it.
+    @MainActor
+    func testTheListOnScreenFollowsEveryChange() {
+        let saved = FilterStore.load()
+        defer { FilterStore.save(saved) }
+        let library = CameraLibrary(connection: ConnectionManager())
+        library.filter = PhotoFilter(ratings: [], kinds: [.jpeg], date: .any)
+        XCTAssertTrue(library.matching.isEmpty)
+
+        let name = UUID().uuidString // not rated or sent by another test
+        let a = jpeg("\(name)-a.JPG", date: "20261224T120000", handle: 3)
+        let b = jpeg("\(name)-b.JPG", date: "20261220T120000", handle: 2)
+        let raw = CameraObject(handle: 1, format: 0xB103, size: 1, filename: "\(name).RAF", dateString: "20261220T120000")
+        library.listForTests([a, b, raw])
+        XCTAssertEqual(library.matching.map(\.id), [3, 2])
+        XCTAssertEqual(library.matchingByDay.map { $0.items.map(\.id) }, [[3], [2]])
+
+        library.filter.kinds = [.jpeg, .raw]
+        XCTAssertEqual(library.matching.map(\.id), [3, 2, 1])
+
+        library.filter.ratings = [5]
+        XCTAssertTrue(library.matching.isEmpty, "none rated yet")
+        library.rateForTests(b, 5)
+        XCTAssertEqual(library.matching.map(\.id), [2])
+
+        library.toggleSelected(library.matching[0])
+        XCTAssertEqual(library.toTransfer.map(\.id), [2])
+        library.filter.ratings = []
+        XCTAssertEqual(library.toTransfer.map(\.id), [2])
+        library.toggleAll(library.matching)
+        XCTAssertEqual(library.toTransfer.map(\.id), [3, 2, 1])
+        library.markTransferred(a)
+        XCTAssertEqual(library.toTransfer.map(\.id), [2, 1], "sent photos leave the selection")
+        library.toggleSelected(library.matching[1])
+        XCTAssertEqual(library.toTransfer.map(\.id), [1])
+        library.clearSelection()
+        XCTAssertTrue(library.toTransfer.isEmpty)
+    }
+
+    /// Tapping photos while a big card loaded froze the app: every tap worked out the whole
+    /// card's list again, for each view that shows something about it.
+    @MainActor
+    func testSelectingDoesNotWorkOutTheListAgain() {
+        let saved = FilterStore.load()
+        defer { FilterStore.save(saved) }
+        let library = CameraLibrary(connection: ConnectionManager())
+        library.filter = PhotoFilter(ratings: [], kinds: [.jpeg], date: .any)
+        library.listForTests((1...50).map { jpeg("DSCF\(1000 + $0).JPG", handle: UInt32($0)) })
+        func storage() -> UnsafePointer<CameraItem>? { library.matching.withUnsafeBufferPointer(\.baseAddress) }
+
+        let before = storage()
+        library.toggleSelected(library.matching[7])
+        XCTAssertEqual(library.toTransfer.count, 1)
+        XCTAssertEqual(storage(), before, "the same list, not another copy")
+        library.rateForTests(library.matching[0].object, 3)
+        XCTAssertNotEqual(storage(), before, "a new rating can change what shows")
+        XCTAssertEqual(library.matching[0].rating, 3)
+    }
 }

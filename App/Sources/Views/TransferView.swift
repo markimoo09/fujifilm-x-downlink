@@ -448,8 +448,7 @@ private struct PhotoGrid: View {
                 ForEach(groups) { group in
                     Section {
                         ForEach(group.items) { item in
-                            PhotoCell(item: item, state: states[item.object.stableKey], selected: library.isSelected(item),
-                                      toggle: { library.toggleSelected(item) })
+                            PhotoCell(item: item, state: states[item.object.stableKey])
                                 .matchedSource(id: item.id, in: zoom)
                                 .onTapGesture { open(item) }
                         }
@@ -525,11 +524,14 @@ struct PhotoCell: View {
     @Environment(CameraLibrary.self) private var library
     let item: CameraItem
     let state: TransferQueue.ItemState?
-    let selected: Bool
-    let toggle: () -> Void
+
+    /// Asked here and not in the grid, so a tap redraws the cells and not the whole grid.
+    private var selected: Bool { library.isSelected(item) }
+    private func toggle() { library.toggleSelected(item) }
 
     var body: some View {
         let slot = library.thumbSlot(for: item)
+        let selected = selected
         Theme.raised
             .aspectRatio(1, contentMode: .fit)
             .overlay {

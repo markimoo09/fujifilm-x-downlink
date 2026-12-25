@@ -44,7 +44,10 @@ final class ThumbSlot {
 @MainActor
 @Observable
 final class CameraLibrary {
-    private(set) var items: [CameraItem] = []      // newest first
+    private(set) var items: [CameraItem] = [] {    // newest first
+        didSet { itemsVersion &+= 1 }
+    }
+    @ObservationIgnored private var itemsVersion = 0
     private(set) var totalOnCard = 0
     private(set) var isScanning = false
     private(set) var scanProgress: (done: Int, total: Int) = (0, 0)
@@ -92,20 +95,45 @@ final class CameraLibrary {
     private var heldBound: HeldBound?
 
     /// Items that pass every filter (rating known and matching).
-    var matching: [CameraItem] {
-        let last = lastTransferDate
-        return items.filter { shows($0, lastTransfer: last) }
+    var matching: [CameraItem] { shown().items }
+
+    /// `matching`, split into days (newest day first).
+    var matchingByDay: [DayGroup] { shown().days }
+
+    /// The photos showing. Several views ask for them each time anything changes, so they're
+    /// worked out once and kept until something they depend on is different. Working them out on
+    /// every look froze the app while a big card was loading: each tap, each thumbnail and each
+    /// step of "Reading 12 of 1015" filtered the whole card up to five times over.
+    private struct Shown {
+        struct Key: Equatable {
+            let items: Int
+            let filter: PhotoFilter
+            let lastTransfer: Date?
+            /// "Today" and "Last 7 days" move on at midnight.
+            let today: Date
+            let utc: Bool
+        }
+        let key: Key
+        let items: [CameraItem]
+        let days: [DayGroup]
+    }
+    @ObservationIgnored private var shownCache: Shown?
+
+    private func shown() -> Shown {
+        let all = items // read even when the kept answer will do, so the view asking hears of changes
+        let key = Shown.Key(items: itemsVersion, filter: filter, lastTransfer: lastTransferDate,
+                            today: Calendar.current.startOfDay(for: Date()), utc: PTPDate.reportsUTC)
+        if let kept = shownCache, kept.key == key { return kept }
+        let matching = all.filter { shows($0, lastTransfer: key.lastTransfer) }
+        let fresh = Shown(key: key, items: matching, days: Self.groupByDay(matching))
+        shownCache = fresh
+        return fresh
     }
 
     private func shows(_ item: CameraItem, lastTransfer: Date?) -> Bool {
         filter.matchesKind(item.object.kind)
             && filter.matchesDate(item.object.captureDate, lastTransfer: lastTransfer, sent: item.onIPhone != nil)
             && filter.matchesRating(item.rating) == true
-    }
-
-    /// `matching`, split into days (newest day first).
-    var matchingByDay: [DayGroup] {
-        Self.groupByDay(matching)
     }
 
     static func groupByDay(_ items: [CameraItem], calendar: Calendar = .current) -> [DayGroup] {
@@ -139,12 +167,21 @@ final class CameraLibrary {
 
     /// Photos picked for the next transfer, by stable identity. Nothing is picked until
     /// you pick it.
-    private(set) var selected: Set<String> = []
-
-    /// What the Transfer button will send.
-    var toTransfer: [CameraItem] {
-        matching.filter { selected.contains($0.object.stableKey) }
+    private(set) var selected: Set<String> = [] {
+        didSet { selectionVersion &+= 1 }
     }
+    @ObservationIgnored private var selectionVersion = 0
+
+    /// What the Transfer button will send. Kept like `shown()`: the header and the dock ask for
+    /// it several times on every tap.
+    var toTransfer: [CameraItem] {
+        let picked = selected, shown = shown()
+        if let kept = toTransferCache, kept.selection == selectionVersion, kept.shown == shown.key { return kept.items }
+        let items = picked.isEmpty ? [] : shown.items.filter { picked.contains($0.object.stableKey) }
+        toTransferCache = (selectionVersion, shown.key, items)
+        return items
+    }
+    @ObservationIgnored private var toTransferCache: (selection: Int, shown: Shown.Key, items: [CameraItem])?
 
     func isSelected(_ item: CameraItem) -> Bool { selected.contains(item.object.stableKey) }
 
@@ -169,9 +206,9 @@ final class CameraLibrary {
     /// Select all of `items` (see `selectable`), or clear them all if they're already selected.
     func toggleAll(_ items: [CameraItem]) {
         if allSelected(items) {
-            for item in items { selected.remove(item.object.stableKey) }
+            selected.subtract(items.map(\.object.stableKey))
         } else {
-            for item in Self.selectable(items) { selected.insert(item.object.stableKey) }
+            selected.formUnion(Self.selectable(items).map(\.object.stableKey))
         }
     }
 
@@ -183,7 +220,7 @@ final class CameraLibrary {
 
     /// After a transfer, drop what was sent from the selection.
     func deselect(_ items: [CameraItem]) {
-        for item in items { selected.remove(item.object.stableKey) }
+        selected.subtract(items.map(\.object.stableKey))
     }
 
     // MARK: Scanning
@@ -361,9 +398,17 @@ final class CameraLibrary {
             batch.published()
         }
 
+        var progressShown = Date()
         for (done, index) in order.enumerated() {
+            // Remembered photos go by without waiting on the camera: let taps and scrolling in
+            // now and then, rather than holding the screen for the whole card.
+            if done % 25 == 24 { await Task.yield() }
             try Task.checkCancellation()
-            scanProgress = (done + 1, count)
+            // A few times a second is as fast as anyone reads it.
+            if done == 0 || done + 1 == count || Date().timeIntervalSince(progressShown) >= 0.25 {
+                scanProgress = (done + 1, count)
+                progressShown = Date()
+            }
             guard let handle = handles[index] else { continue }
 
             let obj: CameraObject
@@ -645,9 +690,12 @@ final class CameraLibrary {
     }
 
     private func setRating(_ rating: Int, for object: CameraObject) {
-        if let i = items.firstIndex(where: { $0.id == object.handle && $0.object.isSameFile(as: object) }) {
-            items[i].rating = rating
-            items[i].ratingChecked = true
+        if let i = items.firstIndex(where: { $0.id == object.handle && $0.object.isSameFile(as: object) }),
+           items[i].rating != rating || !items[i].ratingChecked {
+            var item = items[i]
+            item.rating = rating
+            item.ratingChecked = true
+            items[i] = item // one change, not two: each has the grid look at its list again
         }
         RatingCache.shared.set(rating, camera: cameraKey, object: object)
     }
@@ -1053,9 +1101,11 @@ final class CameraLibrary {
     /// Re-reads what's on this iPhone from the ledger, and what counts at the size picked now.
     /// Call it after forgetting the history or changing the transfer size.
     func refreshTransferredFlags() {
-        for i in items.indices {
-            items[i].onIPhone = TransferLedger.shared.copy(camera: cameraKey, object: items[i].object)
-            items[i].alreadyTransferred = countsAsOnIPhone(items[i])
+        items = items.map { item in
+            var item = item
+            item.onIPhone = TransferLedger.shared.copy(camera: cameraKey, object: item.object)
+            item.alreadyTransferred = countsAsOnIPhone(item)
+            return item
         }
     }
 
@@ -1063,6 +1113,12 @@ final class CameraLibrary {
         TransferSize.isOnIPhone(copy: item.onIPhone, kind: item.object.kind,
                                 wanted: connection.transferSize, cameraResizes: connection.cameraResizes)
     }
+
+    #if DEBUG
+    /// A listing without a camera, for tests.
+    func listForTests(_ objects: [CameraObject]) { items = objects.map { makeItem($0) } }
+    func rateForTests(_ object: CameraObject, _ rating: Int) { setRating(rating, for: object) }
+    #endif
 }
 
 /// Thumbnails saved in Caches so reconnecting shows them straight away.

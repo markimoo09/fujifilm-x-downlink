@@ -627,25 +627,58 @@ enum PTPDate {
     private static let lock = NSLock()
     private static var utc = true
 
-    private static func formatter(_ zone: TimeZone) -> DateFormatter {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = zone
-        f.dateFormat = "yyyyMMdd'T'HHmmss"
-        return f
-    }
-    private static let utcFormatter = formatter(TimeZone(identifier: "UTC")!)
-    private static let localFormatter = formatter(.current)
-
     /// Parses "YYYYMMDDThhmmss" with optional ".s" / timezone suffix.
     static func parse(_ s: String) -> Date? {
         parse(s, utc: reportsUTC)
     }
 
+    /// Done by hand rather than with a DateFormatter: every photo's date is read each time the
+    /// grid's list is worked out, and with 1,000 photos on the card the formatter alone kept the
+    /// main thread busy (97% for a minute and a half in the owner's 25 December CPU report).
     static func parse(_ s: String, utc: Bool) -> Date? {
-        guard s.count >= 15 else { return nil }
-        let text = String(s.prefix(15))
-        // DateFormatter is thread-safe for reads, so the two shared ones can be used from anywhere.
-        return (utc ? utcFormatter : localFormatter).date(from: text)
+        var n = (0, 0, 0, 0, 0, 0) // year, month, day, hour, minute, second
+        var i = 0
+        for c in s.utf8 {
+            if i == 15 { break }
+            if i == 8 {
+                guard c == UInt8(ascii: "T") else { return nil }
+            } else {
+                guard c >= 48, c <= 57 else { return nil }
+                let digit = Int(c) - 48
+                switch i {
+                case 0..<4: n.0 = n.0 * 10 + digit
+                case 4..<6: n.1 = n.1 * 10 + digit
+                case 6..<8: n.2 = n.2 * 10 + digit
+                case 9..<11: n.3 = n.3 * 10 + digit
+                case 11..<13: n.4 = n.4 * 10 + digit
+                default: n.5 = n.5 * 10 + digit
+                }
+            }
+            i += 1
+        }
+        let (year, month, day, hour, minute, second) = n
+        guard i == 15, year > 0, (1...12).contains(month), day >= 1, day <= daysIn(month, year),
+              hour < 24, minute < 60, second < 60 else { return nil }
+        // Days since 1970 in the Gregorian calendar, counting years from March so that a leap
+        // day comes last.
+        let y = month > 2 ? year : year - 1
+        let era = y / 400, yearOfEra = y % 400
+        let dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
+        let days = era * 146_097 + yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear - 719_468
+        let wall = Date(timeIntervalSince1970: TimeInterval(days * 86_400 + hour * 3600 + minute * 60 + second))
+        guard !utc else { return wall }
+        // Local clock time: take off the zone's offset, looked up again at the result in case
+        // the clocks change in between.
+        let zone = TimeZone.current
+        let near = wall.addingTimeInterval(-TimeInterval(zone.secondsFromGMT(for: wall)))
+        return wall.addingTimeInterval(-TimeInterval(zone.secondsFromGMT(for: near)))
+    }
+
+    private static func daysIn(_ month: Int, _ year: Int) -> Int {
+        switch month {
+        case 2: return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28
+        case 4, 6, 9, 11: return 30
+        default: return 31
+        }
     }
 }
